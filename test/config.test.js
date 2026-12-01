@@ -1,5 +1,6 @@
 import { test } from 'node:test';
 import assert from 'node:assert/strict';
+import fs from 'node:fs';
 import path from 'node:path';
 import { validateConfig, loadConfig, ConfigError } from '../src/config.js';
 import { CONFIG_TEMPLATE, initProject } from '../src/init.js';
@@ -63,4 +64,15 @@ test('loadConfig: missing file and YAML errors are readable', () => {
   assert.throws(() => loadConfig('/nonexistent/skill-ab.yml'), /run `npx skill-ab init`/);
   const d = write(tmp(), { 'skill-ab.yml': 'tasks: [\n' });
   assert.throws(() => loadConfig(path.join(d, 'skill-ab.yml')), /YAML error/);
+});
+
+test('the skill-ab.yml example in the README is valid', () => {
+  const readme = fs.readFileSync(new URL('../README.md', import.meta.url), 'utf8');
+  const block = readme.match(/### Tasks \(`skill-ab.yml`\)\n\n```yaml\n([\s\S]*?)```/)[1];
+  const d = tmp();
+  initProject(d);
+  fs.writeFileSync(path.join(d, 'readme.yml'), block);
+  const c = loadConfig(path.join(d, 'readme.yml'));
+  assert.deepEqual(c.tasks[0].graders.map((g) => g.type), ['command', 'regex', 'file_exists', 'llm_judge']);
+  assert.deepEqual(c.agentArgs.claude, ['--model', 'sonnet', '--allowedTools', 'Bash(node *)']);
 });
