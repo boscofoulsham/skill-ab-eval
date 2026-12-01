@@ -87,7 +87,7 @@ export function terminalReport(results) {
   lines.push('');
   lines.push(`Verdict: ${c.message}`);
   if (Number.isFinite(s.tokensChange)) lines.push(`Tokens: ${signed(s.tokensChange * 100, '%')} median per run with the skill (descriptive only, not tested for significance).`);
-  if (c.plan && c.verdict !== 'better' && c.verdict !== 'worse') {
+  if (c.plan && !['better', 'worse', 'no-data'].includes(c.verdict)) {
     lines.push(`Planning: to reliably detect ${pct(c.plan.from)} -> ${pct(c.plan.to)} you'd need about ${c.plan.perArm} runs per arm.`);
   }
   if (errs) {
@@ -132,7 +132,7 @@ export function markdownReport(results, badgeInfo = badge(results)) {
   L.push('');
   L.push(`Difference in pass rate (B - A): ${signed(c.diff.diff * 100)} points, 95% CI ${signed(c.diff.low * 100)} to ${signed(c.diff.high * 100)} (Newcombe). Fisher exact test ${pText(c.p)}.`);
   if (Number.isFinite(s.tokensChange)) L.push(`Token change: ${signed(s.tokensChange * 100, '%')} (median per run; descriptive, not tested).`);
-  if (c.plan && c.verdict !== 'better' && c.verdict !== 'worse') {
+  if (c.plan && !['better', 'worse', 'no-data'].includes(c.verdict)) {
     L.push(`To reliably detect ${pct(c.plan.from)} -> ${pct(c.plan.to)} (80% power, alpha 0.05) you'd need about ${c.plan.perArm} runs per arm.`);
   }
   L.push('');

@@ -15,25 +15,26 @@ DRY RUN: fake agent, simulated numbers. Nothing here says anything about your sk
 skill-ab  agent: claude  skill: careful-coder (skill)  tasks: 3  runs per task per arm: 10
 
                           A: without skill              B: with skill
-pass rate [95% CI]        11/30  37% [22%-54%]          24/30  80% [63%-90%]
-errors (left out)         0                             0
-median tokens             12,634                        10,065
-mean cost                 $0.0138                       $0.0108
+pass rate [95% CI]        16/30  53% [36%-70%]          23/30  77% [59%-88%]
+errored (= fail above)    0                             0
+median tokens             12,994                        9,504
+mean cost                 $0.0140                       $0.0105
 median wall time          0.1s                          0.1s
 
-per task (pass/graded)    A                             B
-  fix-bug                 5/10                          6/10
+per task (pass/runs)      A                             B
+  fix-bug                 6/10                          6/10
   changelog               4/10                          9/10
-  answer                  2/10                          9/10
+  answer                  6/10                          8/10
 
-Verdict: With the skill the pass rate is higher by +43 points (95% CI +18 to +61), Fisher exact p=0.001.
-Tokens: -20% median per run with the skill (descriptive only, not tested for significance).
+Verdict: No clear difference (Fisher exact p=0.103). The true change could be anywhere from -1 to +44 points.
+Tokens: -27% median per run with the skill (descriptive only, not tested for significance).
+Planning: to reliably detect 53% -> 77% you'd need about 65 runs per arm.
 
-Badge:  ![skill-ab (dry run): +43 pts pass rate, -20% tokens, n=30/arm](https://img.shields.io/badge/skill--ab%20%28dry%20run%29-%2B43%20pts%20pass%20rate%2C%20--20%25%20tokens%2C%20n%3D30%2Farm-brightgreen)
-Wrote:  skill-ab-results/20261201-133644/{results.json,report.md,badge.md}
+Badge:  ![skill-ab (dry run): +23 pts pass rate, -27% tokens, n=30/arm (not significant)](https://img.shields.io/badge/skill--ab%20%28dry%20run%29-%2B23%20pts%20pass%20rate%2C%20--27%25%20tokens%2C%20n%3D30%2Farm%20%28not%20significant%29-lightgrey)
+Wrote:  skill-ab-results/20261201-144528/{results.json,report.md,badge.md}
 ```
 
-That output is from `--dry-run`, which uses a built-in fake agent. The numbers are simulated. A real run looks the same with real numbers.
+That output is from `--dry-run`, which uses a built-in fake agent. The numbers are simulated. Note the verdict: a +23 point gap over 30 runs per arm isn't enough to call, and the badge stays grey. A real run looks the same with real numbers.
 
 ## Quickstart
 

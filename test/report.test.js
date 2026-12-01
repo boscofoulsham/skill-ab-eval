@@ -99,3 +99,12 @@ test('tokens not reported (e.g. agent without usage) are shown as such and left 
   assert.equal(badge(r).message, '+70 pts pass rate, n=20/arm');
   assert.match(terminalReport(r), /median tokens\s+not reported/);
 });
+
+test('no planning hint when nothing was graded', () => {
+  const runs = [{ task: 't', arm: 'A', rep: 1, status: 'error', error: 'auth' }, { task: 't', arm: 'B', rep: 1, status: 'error', error: 'auth' }];
+  const r = { dry_run: false, runs, warnings: [], tasks: [{ id: 't' }], skill: { names: ['s'], kind: 'skill' }, n: 1, summary: summarize(runs, ['t']) };
+  assert.equal(r.summary.comparison.verdict, 'no-data');
+  assert.doesNotMatch(terminalReport(r), /Planning/);
+  assert.doesNotMatch(markdownReport(r), /To reliably detect/);
+  assert.equal(badge(r).message, 'no graded runs');
+});
