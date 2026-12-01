@@ -8,7 +8,7 @@ import { badge, markdownReport, terminalReport } from './report.js';
 import { initProject } from './init.js';
 import { killAllChildren } from './proc.js';
 
-export const VERSION = '0.1.0';
+export const VERSION = JSON.parse(fs.readFileSync(new URL('../package.json', import.meta.url), 'utf8')).version;
 
 const HELP = `skill-ab ${VERSION}: does this agent skill actually help?
 
