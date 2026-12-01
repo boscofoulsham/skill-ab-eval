@@ -76,3 +76,8 @@ test('the skill-ab.yml example in the README is valid', () => {
   assert.deepEqual(c.tasks[0].graders.map((g) => g.type), ['command', 'regex', 'file_exists', 'llm_judge']);
   assert.deepEqual(c.agentArgs.claude, ['--model', 'sonnet', '--allowedTools', 'Bash(node *)']);
 });
+
+test('timeouts too big for Node timers are rejected', () => {
+  assert.throws(() => validateConfig({ timeout: 3_000_000, tasks: [{ prompt: 'p', grader: { type: 'regex', pattern: 'x' } }] }, tmp()), /at most 604800/);
+  assert.throws(() => validateConfig({ tasks: [{ prompt: 'p', grader: { type: 'command', run: 'x', timeout: 1e9 } }] }, tmp()), /at most/);
+});

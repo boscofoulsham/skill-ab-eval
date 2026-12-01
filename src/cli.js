@@ -3,7 +3,8 @@ import path from 'node:path';
 import { parseArgs } from 'node:util';
 import { loadConfig, ConfigError } from './config.js';
 import { detectSkill, findGlobalCopies } from './skill.js';
-import { runExperiment } from './runner.js';
+import { runExperiment, summarize } from './runner.js';
+import { cleanupTempDirs } from './fixture.js';
 import { badge, markdownReport, terminalReport } from './report.js';
 import { initProject } from './init.js';
 import { killAllChildren } from './proc.js';
@@ -115,7 +116,12 @@ async function cmdRun(argv) {
 
   const onSignal = () => {
     killAllChildren();
-    err('\nstopped; agent processes killed. Throwaway copies are in your temp folder under skill-ab-*.');
+    if (values['keep-workdirs']) {
+      err('\nstopped; agent processes killed. Working copies were kept (--keep-workdirs) in your temp folder under skill-ab-*.');
+    } else {
+      cleanupTempDirs();
+      err('\nstopped; agent processes killed and throwaway copies removed. No results were written.');
+    }
     process.exit(130);
   };
   process.on('SIGINT', onSignal);
@@ -150,7 +156,11 @@ async function cmdRun(argv) {
     out('');
     out(`Badge:  ${b.markdown}`);
     out(`Wrote:  ${path.relative(process.cwd(), outDir) || '.'}/{results.json,report.md,badge.md}`);
-    if (results.keptWorkdirs) out(`Kept working copies in ${results.keptWorkdirs}`);
+    if (results.keptWorkdirs) out(`Kept ${results.keptWorkdirs.length} working copies (paths in results.json, one folder per run, e.g. ${results.keptWorkdirs[0]})`);
+  }
+  if (results.fixture_changed.length) {
+    err(`skill-ab: fixture changed during the run, so these results are not valid: ${results.fixture_changed.join(', ')}. Results were saved for inspection.`);
+    return 1;
   }
   const s = results.summary;
   return s.A.graded === 0 || s.B.graded === 0 ? 2 : 0;
@@ -170,14 +180,50 @@ function cmdInit(argv) {
   return 0;
 }
 
+// Check that a results.json has the shape we need, then recompute every
+// number from its run records. The stored summary is never trusted: if it
+// differs (hand-edited file, older version), say so and exit non-zero.
+export function loadResults(file) {
+  let results;
+  try {
+    results = JSON.parse(fs.readFileSync(file, 'utf8'));
+  } catch (e) {
+    throw new ConfigError(`${file} is not a readable skill-ab results.json (${e.code === 'ENOENT' ? 'file not found' : 'invalid JSON'})`);
+  }
+  const bad = (why) => {
+    throw new ConfigError(`${file} is not a skill-ab results.json: ${why}`);
+  };
+  if (!results || typeof results !== 'object' || Array.isArray(results)) bad('expected a JSON object');
+  if (!Array.isArray(results.runs) || results.runs.length === 0) bad('no runs');
+  for (const r of results.runs) {
+    if (!r || typeof r !== 'object' || !['A', 'B'].includes(r.arm) || !['pass', 'fail', 'error'].includes(r.status) || typeof r.task !== 'string') bad('a run record is missing task, arm or status');
+  }
+  const taskIds = Array.isArray(results.tasks) && results.tasks.every((t) => t && typeof t.id === 'string') ? results.tasks.map((t) => t.id) : [...new Set(results.runs.map((r) => r.task))];
+  const summary = summarize(results.runs, taskIds);
+  const key = (sm) => sm && sm.A && sm.B && sm.comparison && JSON.stringify([sm.A.runs, sm.A.graded, sm.A.passes, sm.A.errors, sm.B.runs, sm.B.graded, sm.B.passes, sm.B.errors, sm.comparison.verdict]);
+  const mismatch = key(results.summary) !== key(summary);
+  return {
+    results: {
+      ...results,
+      tasks: taskIds.map((id) => ({ id })),
+      skill: results.skill && Array.isArray(results.skill.names) ? results.skill : { names: ['?'], kind: '?' },
+      warnings: Array.isArray(results.warnings) ? results.warnings : [],
+      fixture_changed: Array.isArray(results.fixture_changed) ? results.fixture_changed : [],
+      summary,
+    },
+    mismatch,
+  };
+}
+
 function cmdReport(argv) {
   const { positionals } = parseArgs({ args: argv, allowPositionals: true, options: {}, strict: true });
   if (positionals.length !== 1) throw new ConfigError('usage: skill-ab report <results.json>');
-  const results = JSON.parse(fs.readFileSync(positionals[0], 'utf8'));
+  const { results, mismatch } = loadResults(positionals[0]);
+  if (mismatch) err(`Warning: the summary stored in ${positionals[0]} does not match its run records (was it edited?). Showing numbers recomputed from the runs.`);
   out(terminalReport(results));
   out('');
   out(`Badge:  ${badge(results).markdown}`);
-  return 0;
+  return mismatch || results.fixture_changed.length ? 1 : 0;
 }
 
 export async function main(argv) {

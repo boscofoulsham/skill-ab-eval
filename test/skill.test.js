@@ -46,11 +46,11 @@ test('installs a skill where each agent looks for it', () => {
   const src = write(tmp(), { 'sk/SKILL.md': SKILL, 'sk/ref/notes.md': 'n' });
   const s = detectSkill(path.join(src, 'sk'));
   const w1 = tmp();
-  assert.deepEqual(installSkill(s, w1, 'claude'), ['.claude/skills/careful-coder']);
+  assert.deepEqual(installSkill(s, w1, 'claude').written, ['.claude/skills/careful-coder']);
   assert.equal(fs.readFileSync(path.join(w1, '.claude/skills/careful-coder/SKILL.md'), 'utf8'), SKILL);
   assert.ok(fs.existsSync(path.join(w1, '.claude/skills/careful-coder/ref/notes.md')));
   const w2 = tmp();
-  assert.deepEqual(installSkill(s, w2, 'codex'), ['.agents/skills/careful-coder']);
+  assert.deepEqual(installSkill(s, w2, 'codex').written, ['.agents/skills/careful-coder']);
   assert.ok(fs.existsSync(path.join(w2, '.agents/skills/careful-coder/SKILL.md')));
 });
 
@@ -61,7 +61,7 @@ test('installs an instructions file under the agent native name, appending to an
   installSkill(s, w, 'claude');
   assert.equal(fs.readFileSync(path.join(w, 'CLAUDE.md'), 'utf8'), 'Use tabs.');
   const w2 = write(tmp(), { 'AGENTS.md': 'Project rules.\n' });
-  assert.deepEqual(installSkill(s, w2, 'codex'), ['AGENTS.md (appended)']);
+  assert.deepEqual(installSkill(s, w2, 'codex').written, ['AGENTS.md (appended)']);
   assert.equal(fs.readFileSync(path.join(w2, 'AGENTS.md'), 'utf8'), 'Project rules.\n\nUse tabs.');
 });
 
@@ -84,8 +84,49 @@ test('claude + fixture that relies on AGENTS.md: instructions are appended there
   const src = write(tmp(), { 'rules.md': 'Use tabs.' });
   const s = detectSkill(path.join(src, 'rules.md'));
   const w = write(tmp(), { 'AGENTS.md': 'Project rules.' });
-  assert.deepEqual(installSkill(s, w, 'claude'), ['AGENTS.md (appended)']);
+  assert.deepEqual(installSkill(s, w, 'claude').written, ['AGENTS.md (appended)']);
   assert.equal(fs.existsSync(path.join(w, 'CLAUDE.md')), false);
   const w2 = write(tmp(), { 'AGENTS.md': 'Project rules.', 'CLAUDE.md': 'Claude rules.' });
-  assert.deepEqual(installSkill(s, w2, 'claude'), ['CLAUDE.md (appended)']);
+  assert.deepEqual(installSkill(s, w2, 'claude').written, ['CLAUDE.md (appended)']);
+});
+
+test('preflight: finds the skill in a fixture by name, by content, or as instructions text', async () => {
+  const { preflightContamination, uninstallSkill } = await import('../src/skill.js');
+  const src = write(tmp(), { 'sk/SKILL.md': SKILL, 'rules/CLAUDE.md': 'Always run the tests.\n' });
+  const sk = detectSkill(path.join(src, 'sk'));
+  const clean = write(tmp(), { 'a.txt': 'x', '.claude/skills/other/SKILL.md': '---\nname: other\n---\nhi' });
+  assert.deepEqual(preflightContamination(sk, clean), []);
+  const byName = write(tmp(), { 'pkg/.claude/skills/whatever/SKILL.md': '---\nname: careful-coder\n---\ndifferent body' });
+  assert.match(preflightContamination(sk, byName)[0], /pkg\/.claude\/skills\/whatever\/SKILL.md is a skill named "careful-coder"/);
+  const byHash = write(tmp(), { '.agents/skills/renamed/SKILL.md': SKILL.replace(/\n/g, '\r\n') });
+  // same content (line endings aside) but the name: field still says careful-coder
+  assert.equal(preflightContamination(sk, byHash).length, 1);
+  const sameBodyOtherName = write(tmp(), { 'x/SKILL.md': SKILL.replace('name: careful-coder', 'name: zzz') });
+  assert.deepEqual(preflightContamination(sk, sameBodyOtherName), []); // different text, different name: fine
+  const ignored = write(tmp(), { 'node_modules/p/SKILL.md': SKILL });
+  assert.deepEqual(preflightContamination(sk, ignored), []);
+  const instr = detectSkill(path.join(src, 'rules', 'CLAUDE.md'));
+  const hasText = write(tmp(), { 'AGENTS.md': '# Project\n\nAlways   run the\ntests.\n\nMore.' });
+  assert.match(preflightContamination(instr, hasText)[0], /AGENTS.md already contains the instructions under test/);
+  assert.deepEqual(preflightContamination(instr, write(tmp(), { 'CLAUDE.md': 'Other rules.' })), []);
+  assert.equal(typeof uninstallSkill, 'function');
+});
+
+test('uninstall puts arm B back exactly as arm A had it', async () => {
+  const { uninstallSkill } = await import('../src/skill.js');
+  const { fingerprint } = await import('../src/fixture.js');
+  const src = write(tmp(), { 'sk/SKILL.md': SKILL, 'rules.md': 'Use tabs.' });
+  for (const [skillPath, files] of [
+    [path.join(src, 'sk'), { 'a.txt': 'x' }],
+    [path.join(src, 'sk'), { 'a.txt': 'x', '.claude/settings.json': '{}' }],
+    [path.join(src, 'rules.md'), { 'a.txt': 'x' }],
+    [path.join(src, 'rules.md'), { 'CLAUDE.md': 'Mine.\n' }],
+  ]) {
+    const w = write(tmp(), files);
+    const before = fingerprint(w);
+    const res = installSkill(detectSkill(skillPath), w, 'claude');
+    assert.notEqual(fingerprint(w), before);
+    uninstallSkill(res.undo);
+    assert.equal(fingerprint(w), before, JSON.stringify(files));
+  }
 });

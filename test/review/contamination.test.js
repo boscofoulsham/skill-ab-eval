@@ -33,6 +33,15 @@ test('[contam-1] fixture already ships the same skill under a different folder n
   const log = path.join(d, 'log.txt');
   const r = cli(d, ['run', '--skill', 'my-skill', '--agent-bin', agent, '--n', '2', '--out', 'out'], { REVIEW_LOG: log });
   const lines = readLog(log).map((l) => JSON.parse(l));
+  // Builder fix (H2): skill-ab now refuses before any agent run, so the
+  // original precondition (arm A ran and saw the skill) can no longer happen.
+  // Accept either: refused up front with no runs, or (old behaviour) ran and warned.
+  if (lines.length === 0) {
+    assert.notEqual(r.status, 0);
+    assert.match(r.stderr, /already contains the skill under test/);
+    assert.match(r.stderr, /careful\/SKILL\.md is a skill named "careful-coder"/);
+    return;
+  }
   const armASawSkill = lines.some((l) => !l.hasInstalled && l.found.some((f) => f.endsWith(':true')));
   assert.ok(armASawSkill, 'precondition: arm A agent saw the skill in its copy');
   // What we want: skill-ab notices the skill is already in the fixture.
@@ -111,8 +120,11 @@ let leaked = [];
 if (!installed) {
   const start = Date.now();
   while (Date.now() - start < 1500 && leaked.length === 0) {
-    const root = path.resolve(cwd, '..', '..', '..');
-    const walk = (p, depth) => { if (depth > 7) return; let es = []; try { es = fs.readdirSync(p, { withFileTypes: true }); } catch { return; } for (const e of es) { const q = path.join(p, e.name); if (e.isDirectory()) walk(q, depth + 1); else if (e.name === 'SKILL.md' && q.includes('careful-coder')) leaked.push(q); } };
+    // Builder change: every run now has its own temp folder directly under
+    // the system temp dir, so search that whole temp dir (walking up from
+    // cwd to / would scan the entire filesystem).
+    const root = fs.realpathSync(process.env.TMPDIR || '/tmp');
+    const walk = (p, depth) => { if (depth > 7) return; let es = []; try { es = fs.readdirSync(p, { withFileTypes: true }); } catch { return; } for (const e of es) { const q = path.join(p, e.name); if (e.isDirectory()) walk(q, depth + 1); else if (e.name === 'SKILL.md' && q.includes('careful-coder') && /[\\/]skill-ab-[^\\/]+[\\/]work[\\/]/.test(q)) leaked.push(q); } };
     walk(root, 0);
   }
 } else { const t = Date.now(); while (Date.now() - t < 1500) {} }

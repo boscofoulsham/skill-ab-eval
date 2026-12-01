@@ -18,6 +18,7 @@
 import fs from 'node:fs';
 import path from 'node:path';
 import os from 'node:os';
+import crypto from 'node:crypto';
 import { copyFixture } from './fixture.js';
 
 export const SKILL_DIRS = {
@@ -87,10 +88,14 @@ function checkName(name, dir) {
   return name;
 }
 
-// Install the skill into workdir for the given agent. Returns a list of what
-// was written, for the report.
+// Install the skill into workdir for the given agent.
+// Returns { written, skipped, undo }: what was written (for the report),
+// symlinks inside the skill that were not copied, and the steps that
+// uninstallSkill() needs to put the working copy back the way arm A has it.
 export function installSkill(skill, workdir, agent) {
   const written = [];
+  const skipped = [];
+  const undo = [];
   if (skill.kind === 'instructions') {
     let name = INSTRUCTION_FILES[agent];
     // Claude Code reads a project's AGENTS.md only when there is no CLAUDE.md
@@ -107,34 +112,164 @@ export function installSkill(skill, workdir, agent) {
       // after, so arm B = arm A + the file under test.
       const existing = fs.readFileSync(target, 'utf8');
       fs.writeFileSync(target, `${existing.replace(/\s*$/, '')}\n\n${body}`);
+      undo.push({ restore: target, content: existing });
       written.push(`${name} (appended)`);
     } else {
       fs.writeFileSync(target, body);
+      undo.push({ remove: target });
       written.push(name);
     }
-    return written;
+    return { written, skipped, undo };
+  }
+  // Note which folders we create, so they can be removed again.
+  const parts = SKILL_DIRS[agent].split(path.sep);
+  let cur = workdir;
+  const created = [];
+  for (const part of parts) {
+    cur = path.join(cur, part);
+    if (!fs.existsSync(cur)) created.push(cur);
   }
   const base = path.join(workdir, SKILL_DIRS[agent]);
+  for (const s of skill.skills) {
+    const dest = path.join(base, s.name);
+    // preflightContamination() normally catches this before any run.
+    if (fs.existsSync(dest)) throw new Error(`fixture already contains ${path.relative(workdir, dest)}; arm A would not be skill-free`);
+  }
   fs.mkdirSync(base, { recursive: true });
   for (const s of skill.skills) {
     const dest = path.join(base, s.name);
-    if (fs.existsSync(dest)) throw new Error(`fixture already contains ${path.relative(workdir, dest)}; arm A would not be skill-free`);
-    copyFixture(s.dir, dest);
+    const res = copyFixture(s.dir, dest);
+    for (const k of res.skipped) skipped.push(`${s.name}/${k}`);
+    undo.push({ remove: dest });
     written.push(path.join(SKILL_DIRS[agent], s.name).split(path.sep).join('/'));
   }
-  return written;
+  for (const dir of created.reverse()) undo.push({ rmdirIfEmpty: dir });
+  return { written, skipped, undo };
+}
+
+// Put arm B's working copy back to what arm A had, so graders see the same
+// tree in both arms (a grader that counts files or reads CLAUDE.md would
+// otherwise score B differently for reasons that have nothing to do with the
+// agent). Agent edits to the instruction file itself are lost; that is fine
+// because the file under test is not part of the task's output.
+export function uninstallSkill(undo) {
+  for (const step of undo) {
+    if (step.remove) fs.rmSync(step.remove, { recursive: true, force: true });
+    else if (step.restore) fs.writeFileSync(step.restore, step.content);
+    else if (step.rmdirIfEmpty) {
+      try {
+        if (fs.readdirSync(step.rmdirIfEmpty).length === 0) fs.rmdirSync(step.rmdirIfEmpty);
+      } catch {
+        /* gone or not empty */
+      }
+    }
+  }
+}
+
+function sha(text) {
+  return crypto.createHash('sha256').update(normalize(text)).digest('hex');
+}
+
+// Compare text ignoring line endings, BOM and runs of whitespace.
+function normalize(text) {
+  return String(text).replace(/^\uFEFF/, '').replace(/\s+/g, ' ').trim();
+}
+
+const SKIP_DIRS = new Set(['node_modules', '.git']);
+
+function walkFiles(dir, visit, depth = 0) {
+  if (depth > 12) return;
+  let entries;
+  try {
+    entries = fs.readdirSync(dir, { withFileTypes: true });
+  } catch {
+    return;
+  }
+  for (const e of entries) {
+    const p = path.join(dir, e.name);
+    if (e.isDirectory()) {
+      if (!SKIP_DIRS.has(e.name)) walkFiles(p, visit, depth + 1);
+    } else if (e.isFile()) visit(p, e.name);
+  }
+}
+
+function skillFingerprints(skill) {
+  return skill.skills.map((s) => ({ name: s.name, hash: sha(fs.readFileSync(path.join(s.dir, 'SKILL.md'), 'utf8')) }));
+}
+
+const INSTRUCTION_NAMES = new Set(['CLAUDE.md', 'CLAUDE.local.md', 'AGENTS.md', 'AGENTS.override.md']);
+
+// Before any agent run: make sure the fixture doesn't already contain what
+// we're testing. If it does, arm A isn't "without the skill" and the whole
+// comparison is meaningless, so refuse instead of spending tokens.
+// Returns a list of problems (empty = fine).
+export function preflightContamination(skill, fixtureDir) {
+  const problems = [];
+  const root = fs.realpathSync(fixtureDir);
+  const rel = (p) => path.relative(root, p).split(path.sep).join('/');
+  if (skill.kind === 'instructions') {
+    const body = normalize(fs.readFileSync(skill.path, 'utf8'));
+    if (!body) return problems;
+    walkFiles(root, (p, name) => {
+      if (!INSTRUCTION_NAMES.has(name)) return;
+      if (fs.realpathSync(p) === fs.realpathSync(skill.path)) {
+        problems.push(`${rel(p)} is the instructions file under test`);
+      } else if (normalize(fs.readFileSync(p, 'utf8')).includes(body)) {
+        problems.push(`${rel(p)} already contains the instructions under test`);
+      }
+    });
+    return problems;
+  }
+  const want = skillFingerprints(skill);
+  walkFiles(root, (p, name) => {
+    if (name !== 'SKILL.md') return;
+    const dir = path.dirname(p);
+    let fileName;
+    try {
+      fileName = readSkillName(dir);
+    } catch {
+      return;
+    }
+    const hash = sha(fs.readFileSync(p, 'utf8'));
+    for (const w of want) {
+      if (fileName === w.name) problems.push(`${rel(p)} is a skill named "${w.name}"`);
+      else if (hash === w.hash) problems.push(`${rel(p)} has the same content as skill "${w.name}"`);
+    }
+  });
+  return problems;
 }
 
 // Skills installed for the user (outside the project) load in BOTH arms,
-// which would make arm A not skill-free. Find same-named copies so we can warn.
+// which would make arm A not skill-free. Find copies by frontmatter name or
+// content so we can warn.
 export function findGlobalCopies(skill, agent, home = os.homedir()) {
-  if (skill.kind === 'instructions') return [];
+  if (skill.kind === 'instructions') {
+    const files = agent === 'claude' ? [path.join(home, '.claude', 'CLAUDE.md')] : [path.join(home, '.codex', 'AGENTS.md'), path.join(home, '.codex', 'AGENTS.override.md')];
+    const body = normalize(fs.readFileSync(skill.path, 'utf8'));
+    return files.filter((f) => body && fs.existsSync(f) && normalize(fs.readFileSync(f, 'utf8')).includes(body));
+  }
   const dirs = agent === 'claude' ? [path.join(home, '.claude', 'skills')] : [path.join(home, '.agents', 'skills'), path.join(home, '.codex', 'skills')];
+  const want = skillFingerprints(skill);
   const hits = [];
   for (const d of dirs) {
-    for (const s of skill.skills) {
-      const p = path.join(d, s.name);
-      if (fs.existsSync(p)) hits.push(p);
+    let entries = [];
+    try {
+      entries = fs.readdirSync(d, { withFileTypes: true });
+    } catch {
+      continue;
+    }
+    for (const e of entries) {
+      const dir = path.join(d, e.name);
+      const file = path.join(dir, 'SKILL.md');
+      if (!fs.existsSync(file)) continue;
+      let name;
+      try {
+        name = readSkillName(dir);
+      } catch {
+        continue;
+      }
+      const hash = sha(fs.readFileSync(file, 'utf8'));
+      if (want.some((w) => w.name === name || w.name === e.name || w.hash === hash)) hits.push(dir);
     }
   }
   return hits;

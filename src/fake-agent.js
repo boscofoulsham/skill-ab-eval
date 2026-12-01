@@ -4,8 +4,8 @@
 // agents and prints output in the same shape, so the real parsers are used.
 //
 // Behaviour:
-// - "With skill" means the working dir has an installed skill or instructions
-//   file (.claude/skills, CLAUDE.md, .agents/skills, AGENTS.md).
+// - "With skill" means the working dir has the skill under test installed
+//   (.claude/skills/<name>, .agents/skills/<name>, or its text in CLAUDE.md/AGENTS.md).
 // - It succeeds with probability SKILL_AB_FAKE_P_WITH (default 0.85) when the
 //   skill is present and SKILL_AB_FAKE_P_WITHOUT (default 0.45) otherwise.
 // - On success it runs SKILL_AB_FAKE_SOLVE (a shell command, from the task's
@@ -35,10 +35,27 @@ function rng(seed) {
 }
 const rand = rng(Number(env.SKILL_AB_FAKE_SEED || Date.now()));
 
+// skill-ab tells the fake agent what the skill under test looks like
+// (SKILL_AB_FAKE_SKILL), so a fixture's own CLAUDE.md or skills don't count.
 function hasSkill() {
   const cwd = process.cwd();
-  const dirs = ['.claude/skills', '.agents/skills'];
-  for (const d of dirs) {
+  const marker = env.SKILL_AB_FAKE_SKILL || '';
+  if (marker.startsWith('names:')) {
+    const names = marker.slice(6).split(',').filter(Boolean);
+    return names.some((n) => ['.claude/skills', '.agents/skills'].some((d) => fs.existsSync(path.join(cwd, d, n, 'SKILL.md'))));
+  }
+  if (marker.startsWith('text:')) {
+    const text = marker.slice(5);
+    return ['CLAUDE.md', 'AGENTS.md'].some((f) => {
+      try {
+        return fs.readFileSync(path.join(cwd, f), 'utf8').replace(/\s+/g, ' ').includes(text);
+      } catch {
+        return false;
+      }
+    });
+  }
+  // No marker: anything that looks like an installed skill counts.
+  for (const d of ['.claude/skills', '.agents/skills']) {
     const p = path.join(cwd, d);
     if (fs.existsSync(p) && fs.readdirSync(p).some((n) => fs.existsSync(path.join(p, n, 'SKILL.md')))) return true;
   }

@@ -45,19 +45,49 @@ test('dry-run badge and reports are labelled as dry runs', () => {
   assert.match(markdownReport(r), /\*\*Dry run\.\*\*/);
 });
 
-test('errored runs are excluded from n and reported', () => {
+test('errored runs count as fails in the headline, are shown separately, and can block a colour', () => {
   const r = fakeResults({ passA: 4, passB: 18, n: 20, errorsB: 3 });
+  assert.equal(r.summary.B.runs, 23);
   assert.equal(r.summary.B.graded, 20);
   assert.equal(r.summary.B.errors, 3);
-  assert.match(terminalReport(r), /3 run\(s\) errored and were left out.*Authentication error/);
+  // B 18/23 vs A 4/20 is still clearly better either way: green, with the error count on the badge.
+  const b = badge(r);
+  assert.equal(b.color, 'brightgreen');
+  assert.match(b.message, /n=20\/arm, 3 errored$/);
+  const t = terminalReport(r);
+  assert.match(t, /pass rate \[95% CI\]\s+4\/20 .*18\/23/);
+  assert.match(t, /errors left out\s+4\/20 .*18\/20/);
+  assert.match(t, /3 run\(s\) errored\. They count as failures above\. First error: Authentication error/);
   assert.match(markdownReport(r), /## Errors\n\n- t1 B#21: Authentication error/);
+});
+
+test('errors only in arm B: dropping them would look like a win, so no colour', () => {
+  const runs = [];
+  for (let i = 0; i < 30; i++) runs.push({ task: 't', arm: 'A', rep: i + 1, status: i < 15 ? 'pass' : 'fail' });
+  for (let i = 0; i < 30; i++) runs.push({ task: 't', arm: 'B', rep: i + 1, status: i < 15 ? 'pass' : 'error', error: 'x' });
+  const r = { dry_run: false, runs, warnings: [], tasks: [{ id: 't' }], skill: { names: ['s'], kind: 'skill' }, summary: summarize(runs, ['t']) };
+  assert.equal(r.summary.comparison.graded.verdict, 'better');
+  assert.equal(r.summary.comparison.verdict, 'errors-disagree');
+  const b = badge(r);
+  assert.equal(b.color, 'lightgrey');
+  assert.match(b.message, /\(inconclusive: errors\)$/);
+  assert.match(r.summary.comparison.message, /Inconclusive because of errors \(A: 0, B: 15/);
+});
+
+test('a run whose fixture changed gets an "invalid" badge', () => {
+  const r = fakeResults({ passA: 4, passB: 18, n: 20 });
+  r.fixture_changed = ['/x/fx'];
+  assert.equal(badge(r).message, 'invalid run (fixture changed)');
+  assert.equal(badge(r).color, 'lightgrey');
+  assert.match(markdownReport(r), /Not valid/);
+  assert.match(terminalReport(r), /ERROR: fixture changed/);
 });
 
 test('markdown report has verdict, CI, method and per-task table', () => {
   const md = markdownReport(fakeResults({ passA: 10, passB: 11, n: 20 }));
   assert.match(md, /\*\*Verdict:\*\* No clear difference/);
-  assert.match(md, /\| Pass rate \[95% Wilson CI\] \| 10\/20  50% \[30%-70%\]/);
-  assert.match(md, /Fisher exact test p = 1\.000/);
+  assert.match(md, /\| Pass rate, errors count as fails \[95% Wilson CI\] \| 10\/20  50% \[30%-70%\]/);
+  assert.match(md, /Fisher exact test p=1\.000/);
   assert.match(md, /\| t1 \| 10\/20 \| 11\/20 \| 0 \| 0 \|/);
   assert.match(md, /do not generalise/);
 });

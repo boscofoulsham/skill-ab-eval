@@ -99,42 +99,57 @@ export function runsNeeded(pA, pB) {
 export const MIN_RUNS_PER_ARM = 10;
 export const ALPHA = 0.05;
 
-// Compare arm A (without skill) and arm B (with skill).
+// p-values are sums of floats. A table whose exact p is 1/20 can come out as
+// 0.04999999999999994, so "significant" needs a small margin below alpha.
+export function isSignificant(p, alpha = ALPHA) {
+  return Number.isFinite(p) && p < alpha * (1 - 1e-9);
+}
+
+// "p=0.012" or "p<0.001"
+export function pText(p) {
+  const f = formatP(p);
+  return f.startsWith('<') ? `p${f}` : `p=${f}`;
+}
+
+const pts = (x) => `${x > 0 ? '+' : x < 0 ? '-' : '±'}${Math.abs(Math.round(x * 100))}`;
+
+// Compare arm A (without skill) and arm B (with skill) on one set of counts.
 // Returns numbers plus a verdict that never claims more than the data shows.
-export function compareArms({ passA, nA, passB, nB }) {
+// `unit` is what n counts, for the messages ("runs" or "graded runs").
+export function compareArms({ passA, nA, passB, nB, unit = 'runs' }) {
   const a = wilson(passA, nA);
   const b = wilson(passB, nB);
   const d = newcombeDiff(passB, nB, passA, nA);
   const p = fisherExact(passB, nB - passB, passA, nA - passA);
   let verdict;
   let message;
-  const pts = (x) => `${x >= 0 ? '+' : ''}${Math.round(x * 100)}`;
+  const range = `${pts(d.low)} to ${pts(d.high)} points`;
+  const excludesZero = d.low > 0 || d.high < 0;
   if (nA === 0 || nB === 0) {
     verdict = 'no-data';
-    message = 'No graded runs in one or both arms, so there is nothing to compare.';
-  } else if (p < ALPHA) {
+    message = `No ${unit} in one or both arms, so there is nothing to compare.`;
+  } else if (isSignificant(p)) {
     verdict = d.diff > 0 ? 'better' : 'worse';
     message =
-      `With the skill the pass rate is ${d.diff > 0 ? 'higher' : 'lower'} by ${pts(d.diff)} points ` +
-      `(95% CI ${pts(d.low)} to ${pts(d.high)}), Fisher exact p=${formatP(p)}.`;
+      `With the skill the pass rate is ${d.diff > 0 ? 'higher' : 'lower'} by ${Math.abs(Math.round(d.diff * 100))} points ` +
+      `(95% CI ${range}), Fisher exact ${pText(p)}.`;
   } else if (Math.min(nA, nB) < MIN_RUNS_PER_ARM) {
     verdict = 'too-small';
     message =
-      `Too small to tell: ${Math.min(nA, nB)} graded runs in the smaller arm (want ${MIN_RUNS_PER_ARM}+). ` +
-      `The difference could be anywhere from ${pts(d.low)} to ${pts(d.high)} points.`;
+      `Too small to tell: ${Math.min(nA, nB)} ${unit} in the smaller arm (want ${MIN_RUNS_PER_ARM}+), Fisher exact ${pText(p)}. ` +
+      `The difference could be anywhere from ${range}` +
+      (excludesZero ? ' (that range leaves out zero, but the exact test is not significant).' : ', including no change at all.');
   } else if (a.p === b.p && (a.p === 1 || a.p === 0)) {
     verdict = 'ceiling';
     message = `Both arms ${a.p === 1 ? 'passed' : 'failed'} every run. These tasks can't show a difference; make them harder${a.p === 0 ? ' or check the graders' : ''}.`;
-  } else if (d.low > 0 || d.high < 0) {
+  } else if (excludesZero) {
     // Newcombe's interval can exclude zero while Fisher's exact test (more
     // conservative) is not significant. Say both instead of picking one.
     verdict = 'no-clear-difference';
-    message =
-      `Leaning ${d.diff > 0 ? 'better' : 'worse'}, but not significant (Fisher exact p=${formatP(p)}). ` +
-      `Plausible change: ${pts(d.low)} to ${pts(d.high)} points. Run more to confirm.`;
+    message = `Leaning ${d.diff > 0 ? 'better' : 'worse'}, but not significant (Fisher exact ${pText(p)}). Plausible change: ${range}. Run more to confirm.`;
   } else {
     verdict = 'no-clear-difference';
-    message = `No clear difference (Fisher exact p=${formatP(p)}). The true change could be anywhere from ${pts(d.low)} to ${pts(d.high)} points.`;
+    message = `No clear difference (Fisher exact ${pText(p)}). The true change could be anywhere from ${range}.`;
   }
   let plan = null;
   if (nA > 0 && nB > 0) {
@@ -143,6 +158,32 @@ export function compareArms({ passA, nA, passB, nB }) {
     if (perArm) plan = { from: a.p, to: target, perArm };
   }
   return { a, b, diff: d, p, verdict, message, plan };
+}
+
+// The headline comparison. Errored runs (agent crash, API error, judge with no
+// verdict) count as failures, because a skill can cause them; that is the
+// conservative reading. The comparison that leaves errors out is computed too,
+// and "better"/"worse" is only claimed when both readings agree.
+export function compareWithErrors(A, B) {
+  const all = compareArms({ passA: A.passes, nA: A.runs, passB: B.passes, nB: B.runs, unit: 'runs' });
+  const graded = compareArms({ passA: A.passes, nA: A.graded, passB: B.passes, nB: B.graded, unit: 'graded runs' });
+  const errors = A.errors + B.errors;
+  const out = { ...all, graded, errors };
+  if (A.graded === 0 || B.graded === 0) {
+    return { ...out, verdict: 'no-data', message: `No graded runs in ${A.graded === 0 && B.graded === 0 ? 'either arm' : A.graded === 0 ? 'arm A' : 'arm B'}: every run errored, so there is nothing to compare.` };
+  }
+  if (errors === 0) return out;
+  const decisive = (v) => v === 'better' || v === 'worse';
+  if ((decisive(all.verdict) || decisive(graded.verdict)) && all.verdict !== graded.verdict) {
+    return {
+      ...out,
+      verdict: 'errors-disagree',
+      message:
+        `Inconclusive because of errors (A: ${A.errors}, B: ${B.errors} errored runs). Counting errors as failures: ${all.message} ` +
+        `Leaving them out: ${graded.message}`,
+    };
+  }
+  return { ...out, message: `${all.message} (Errored runs count as failures: A ${A.errors}, B ${B.errors}; leaving them out doesn't change the conclusion.)` };
 }
 
 export function formatP(p) {

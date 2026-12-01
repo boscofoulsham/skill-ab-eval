@@ -51,7 +51,9 @@ export function copyFixture(src, dest) {
 // anything in the fixture is added, removed, edited or chmod-ed.
 export function fingerprint(dir) {
   const h = crypto.createHash('sha256');
-  const root = path.resolve(dir);
+  // Resolve first: if the fixture path is itself a symlink, hash what it
+  // points to, not the link.
+  const root = fs.realpathSync(dir);
   const walk = (p) => {
     const st = fs.lstatSync(p);
     const rel = path.relative(root, p).split(path.sep).join('/');
@@ -70,10 +72,32 @@ export function fingerprint(dir) {
   return h.digest('hex');
 }
 
+// Every temp folder skill-ab makes is tracked, so an interrupted run (Ctrl+C)
+// can still remove them.
+const liveTempDirs = new Set();
+
 export function makeTempRoot(prefix = 'skill-ab-') {
-  return fs.mkdtempSync(path.join(fs.realpathSync(os.tmpdir()), prefix));
+  const dir = fs.mkdtempSync(path.join(fs.realpathSync(os.tmpdir()), prefix));
+  liveTempDirs.add(dir);
+  return dir;
+}
+
+// Stop tracking a temp folder that is being kept on purpose (--keep-workdirs).
+export function keepTempDir(dir) {
+  liveTempDirs.delete(dir);
 }
 
 export function removeDir(dir) {
   fs.rmSync(dir, { recursive: true, force: true });
+  liveTempDirs.delete(dir);
+}
+
+export function cleanupTempDirs() {
+  for (const dir of [...liveTempDirs]) {
+    try {
+      removeDir(dir);
+    } catch {
+      /* best effort */
+    }
+  }
 }

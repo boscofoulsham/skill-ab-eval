@@ -165,7 +165,9 @@ export const codex = {
     if (!sawEvent) return { error: 'no JSON events on stdout (is `codex` installed and logged in?)' };
     const tokens = sawUsage ? { input: t.input, output: t.output, cacheRead: t.cacheRead, cacheWrite: 0, total: t.input + t.output } : null;
     const out = { finalText, costUsd: null, turns: null, tokens, stopReason: completed ? 'completed' : null };
-    if (error && !completed) out.error = error;
+    // No turn.completed means the run was cut off (crash, kill, truncated
+    // stream). Like a Claude crash, that's an error, not a graded failure.
+    if (!completed) out.error = error || 'no turn.completed event (Codex crashed or its output was cut off)';
     return out;
   },
 };

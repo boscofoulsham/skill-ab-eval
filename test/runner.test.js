@@ -68,13 +68,14 @@ test('isolation: fixture is untouched, work happens in copies, skill only in arm
   const r = await runExperiment({ config, skill, agent: 'claude', n: 2, dryRun: true, keepWorkdirs: true, env: byArm() });
   assert.equal(fingerprint(path.join(base, 'fx')), before);
   for (const run of r.runs) {
-    assert.ok(run.workdir.startsWith(r.keptWorkdirs));
-    const hasSkill = fs.existsSync(path.join(run.workdir, '.claude/skills/careful-coder/SKILL.md'));
-    assert.equal(hasSkill, run.arm === 'B');
+    assert.ok(r.keptWorkdirs.includes(path.dirname(run.workdir)));
+    assert.equal(!!run.installed, run.arm === 'B');
+    // the skill is taken out again before grading, so kept copies don't have it
+    assert.equal(fs.existsSync(path.join(run.workdir, '.claude')), false);
     const fixed = fs.readFileSync(path.join(run.workdir, 'sum.js'), 'utf8').includes('v.reduce');
     assert.equal(fixed, run.arm === 'B', 'only the successful arm edited its own copy');
   }
-  fs.rmSync(r.keptWorkdirs, { recursive: true, force: true });
+  for (const d of r.keptWorkdirs) fs.rmSync(d, { recursive: true, force: true });
 });
 
 test('throwaway copies are deleted by default', async () => {
@@ -89,10 +90,11 @@ test('throwaway copies are deleted by default', async () => {
 test('safety net: a run that writes to the original fixture is caught', async () => {
   const { base, config, skill } = setup([FIX_TASK]);
   config.tasks[0].dryRun = { solve: `echo tampered > '${path.join(base, 'fx', 'sum.js')}'` };
-  await assert.rejects(runExperiment({ config, skill, agent: 'claude', n: 1, dryRun: true, env: byArm() }), /fixture changed during the run/);
+  const r = await runExperiment({ config, skill, agent: 'claude', n: 1, dryRun: true, env: byArm() });
+  assert.deepEqual(r.fixture_changed, [path.join(base, 'fx')]);
 });
 
-test('agent errors are excluded from the stats, never counted as fails', async () => {
+test('agent errors are recorded as errors (and count as fails in the headline), never silently graded', async () => {
   const { config, skill } = setup([FIX_TASK]);
   for (const mode of ['error', 'crash', 'garbage']) {
     const r = await runExperiment({ config, skill, agent: 'claude', n: 2, dryRun: true, env: byArm({ SKILL_AB_FAKE_MODE: mode }) });
@@ -105,8 +107,8 @@ test('agent errors are excluded from the stats, never counted as fails', async (
 
 test('missing agent binary is a clear error', async () => {
   const { config, skill } = setup([FIX_TASK]);
-  const r = await runExperiment({ config, skill, agent: 'claude', n: 1, agentBin: '/nonexistent/claude-xyz' });
-  assert.ok(r.runs.every((x) => x.status === 'error' && /not found/.test(x.error)));
+  await assert.rejects(runExperiment({ config, skill, agent: 'claude', n: 1, agentBin: '/nonexistent/claude-xyz' }), /--agent-bin not found/);
+  await assert.rejects(runExperiment({ config, skill, agent: 'claude', n: 1, env: { ...process.env, PATH: '/nonexistent' } }), /not on your PATH/);
 });
 
 test('timeouts kill the agent and count as a fail', async () => {
@@ -165,7 +167,7 @@ console.log(JSON.stringify({ type: 'result', subtype: 'success', is_error: false
     assert.ok(argv.includes('--model') && argv.includes('json'));
     assert.equal(run.tokens.total, 10);
   }
-  fs.rmSync(r.keptWorkdirs, { recursive: true, force: true });
+  for (const d of r.keptWorkdirs) fs.rmSync(d, { recursive: true, force: true });
 });
 
 test('concurrency gives the same totals', async () => {
@@ -175,4 +177,35 @@ test('concurrency gives the same totals', async () => {
   assert.equal(r.summary.B.passes, 8);
   assert.equal(r.summary.A.passes, 0);
   assert.ok(r.runs.every(Boolean));
+});
+
+test('schedule with concurrency: every batch is a single arm', () => {
+  const tasks = [{ id: 'a' }, { id: 'b' }, { id: 'c' }];
+  const s = buildSchedule(tasks, 5, 3, 4);
+  assert.equal(s.length, 30);
+  const batches = new Map();
+  for (const j of s) batches.set(j.batch, [...(batches.get(j.batch) || []), j]);
+  for (const b of batches.values()) {
+    assert.ok(b.length <= 4);
+    assert.equal(new Set(b.map((j) => j.arm)).size, 1);
+  }
+});
+
+test('preflight refuses before any run when the fixture already has the skill', async () => {
+  const { base, config, skill } = setup([FIX_TASK]);
+  write(base, { 'fx/.claude/skills/x/SKILL.md': SKILL });
+  let calls = 0;
+  await assert.rejects(
+    runExperiment({ config, skill, agent: 'claude', n: 2, dryRun: true, env: byArm(), onProgress: () => calls++ }),
+    /already contains the skill under test[\s\S]*No agent runs were started/,
+  );
+  assert.equal(calls, 0);
+});
+
+test('dry run: a fixture with its own CLAUDE.md is not mistaken for the skill', async () => {
+  const { base, config, skill } = setup([FIX_TASK]);
+  write(base, { 'fx/CLAUDE.md': 'Project notes.' });
+  const r = await runExperiment({ config, skill, agent: 'claude', n: 3, dryRun: true, env: byArm() });
+  assert.equal(r.summary.A.passes, 0);
+  assert.equal(r.summary.B.passes, 3);
 });

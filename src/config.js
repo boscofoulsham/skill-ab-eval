@@ -4,6 +4,7 @@ import path from 'node:path';
 import YAML from 'yaml';
 
 export const GRADER_TYPES = ['command', 'regex', 'file_exists', 'llm_judge'];
+export const MAX_TIMEOUT_S = 604800;
 const ID_RE = /^[A-Za-z0-9][A-Za-z0-9._-]{0,63}$/;
 
 export class ConfigError extends Error {}
@@ -66,6 +67,8 @@ export function validateConfig(doc, baseDir, label = 'skill-ab.yml') {
 function numberOr(v, dflt, name, fail) {
   if (v === undefined || v === null) return dflt;
   if (typeof v !== 'number' || !(v > 0)) fail(`${name} must be a positive number of seconds`);
+  // Node timers can't go past ~24.8 days; anything near that is a typo anyway.
+  if (v > MAX_TIMEOUT_S) fail(`${name} must be at most ${MAX_TIMEOUT_S} seconds (1 week)`);
   return v;
 }
 

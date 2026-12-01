@@ -104,7 +104,7 @@ test('all runs erroring exits 2 and says why', () => {
   const r = cli(d, ['run', '--skill', 'my-skill', '--dry-run', '--n', '1', '--tasks', 'answer'], { SKILL_AB_FAKE_MODE: 'error' });
   assert.equal(r.status, 2);
   assert.match(r.stdout, /No graded runs/);
-  assert.match(r.stdout, /errored and were left out.*Authentication error/);
+  assert.match(r.stdout, /errored\. They count as failures above\. First error: Authentication error/);
 });
 
 test('init refuses to overwrite, --help and --version work', () => {

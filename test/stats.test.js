@@ -64,7 +64,7 @@ test('compareArms: clear win is called better', () => {
   const c = compareArms({ passA: 2, nA: 20, passB: 15, nB: 20 });
   assert.equal(c.verdict, 'better');
   assert.ok(c.p < 0.05);
-  assert.match(c.message, /higher by \+65 points/);
+  assert.match(c.message, /higher by 65 points \(95% CI \+/);
 });
 
 test('compareArms: clear loss is called worse', () => {
@@ -104,4 +104,38 @@ test('compareArms: everything passes is a ceiling, not a result', () => {
 
 test('compareArms: no data', () => {
   assert.equal(compareArms({ passA: 0, nA: 0, passB: 3, nB: 5 }).verdict, 'no-data');
+});
+
+test('p exactly at alpha is not significant; just under is', async () => {
+  const { isSignificant } = await import('../src/stats.js');
+  assert.equal(isSignificant(0.04999999999999994), false);
+  assert.equal(isSignificant(0.05), false);
+  assert.equal(isSignificant(0.0499), true);
+  assert.equal(isSignificant(NaN), false);
+});
+
+test('compareWithErrors: errors count as fails; both readings must agree for a verdict', async () => {
+  const { compareWithErrors } = await import('../src/stats.js');
+  const arm = (runs, passes, errors) => ({ runs, passes, errors, graded: runs - errors });
+  // no errors: same as compareArms on all runs
+  assert.equal(compareWithErrors(arm(20, 2, 0), arm(20, 15, 0)).verdict, 'better');
+  // B's errors hide failures: graded says better, all-runs says no difference -> inconclusive
+  const c = compareWithErrors(arm(30, 15, 0), arm(30, 15, 15));
+  assert.equal(c.verdict, 'errors-disagree');
+  assert.equal(c.a.p, 0.5);
+  assert.equal(c.b.p, 0.5);
+  // errors in both arms but the result holds either way
+  const d = compareWithErrors(arm(22, 2, 2), arm(22, 18, 2));
+  assert.equal(d.verdict, 'better');
+  assert.match(d.message, /Errored runs count as failures: A 2, B 2/);
+  // every run in one arm errored
+  assert.equal(compareWithErrors(arm(5, 0, 5), arm(5, 3, 0)).verdict, 'no-data');
+});
+
+test('wording: no double negatives, p<0.001 written once', () => {
+  const c = compareArms({ passA: 19, nA: 20, passB: 1, nB: 20 });
+  assert.match(c.message, /lower by 90 points \(95% CI -/);
+  assert.match(c.message, /Fisher exact p<0\.001/);
+  const t = compareArms({ passA: 1, nA: 5, passB: 4, nB: 5 });
+  assert.match(t.message, /including no change at all|leaves out zero/);
 });

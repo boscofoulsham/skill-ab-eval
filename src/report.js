@@ -1,5 +1,5 @@
 // Turn results into a terminal table, a Markdown report and a badge.
-import { formatP, MIN_RUNS_PER_ARM } from './stats.js';
+import { pText, MIN_RUNS_PER_ARM } from './stats.js';
 
 const pct = (x) => (Number.isFinite(x) ? `${Math.round(x * 100)}%` : 'n/a');
 const signed = (x, unit = '') => (Number.isFinite(x) ? `${x > 0 ? '+' : x < 0 ? '-' : '±'}${Math.abs(Math.round(x))}${unit}` : 'n/a');
@@ -7,10 +7,22 @@ const int = (x) => (Number.isFinite(x) ? Math.round(x).toLocaleString('en-US') :
 const usd = (x) => (Number.isFinite(x) ? `$${x.toFixed(4)}` : 'n/a');
 const secs = (ms) => (Number.isFinite(ms) ? `${(ms / 1000).toFixed(1)}s` : 'n/a');
 
+// Headline pass rate: passes out of ALL runs (an errored run counts as a fail).
 function rateCell(arm, ci) {
+  if (!arm.runs) return 'no runs';
+  return `${arm.passes}/${arm.runs}  ${pct(arm.passes / arm.runs)} [${pct(ci.low)}-${pct(ci.high)}]`;
+}
+
+// Same, leaving errored runs out.
+function gradedCell(arm, ci) {
   if (!arm.graded) return 'no graded runs';
   return `${arm.passes}/${arm.graded}  ${pct(arm.passes / arm.graded)} [${pct(ci.low)}-${pct(ci.high)}]`;
 }
+
+const SUFFIX = {
+  'too-small': ' (too few runs)',
+  'errors-disagree': ' (inconclusive: errors)',
+};
 
 // shields.io static badge: https://img.shields.io/badge/<label>-<message>-<color>
 // In the path, "-" is written "--", "_" is written "__", and spaces may be
@@ -22,21 +34,26 @@ export function shieldsEscape(s) {
 export function badge(results) {
   const s = results.summary;
   const c = s.comparison;
-  const n = Math.min(s.A.graded, s.B.graded);
+  const runsOf = (arm) => (Number.isFinite(arm.runs) ? arm.runs : arm.graded);
+  const n = Math.min(runsOf(s.A), runsOf(s.B));
+  const errors = (s.A.errors || 0) + (s.B.errors || 0);
   const label = results.dry_run ? 'skill-ab (dry run)' : 'skill-ab';
   let message;
   let color = 'lightgrey';
-  if (c.verdict === 'no-data') {
+  if (results.fixture_changed && results.fixture_changed.length) {
+    message = 'invalid run (fixture changed)';
+  } else if (c.verdict === 'no-data') {
     message = 'no graded runs';
   } else {
     const parts = [`${signed(c.diff.diff * 100)} pts pass rate`];
     if (Number.isFinite(s.tokensChange)) parts.push(`${signed(s.tokensChange * 100, '%')} tokens`);
     parts.push(`n=${n}/arm`);
+    if (errors) parts.push(`${errors} errored`);
     message = parts.join(', ');
+    // Colour only when the error-aware verdict (see compareWithErrors) is decisive.
     if (c.verdict === 'better') color = 'brightgreen';
     else if (c.verdict === 'worse') color = 'red';
-    else if (c.verdict === 'too-small') message += ' (too few runs)';
-    else message += ' (not significant)';
+    else message += SUFFIX[c.verdict] || ' (not significant)';
   }
   const url = `https://img.shields.io/badge/${shieldsEscape(label)}-${shieldsEscape(message)}-${color}`;
   return { label, message, color, url, markdown: `![${label}: ${message}](${url})` };
@@ -58,23 +75,27 @@ export function terminalReport(results) {
   const row = (a, b, d) => lines.push(pad(a, W[0]) + pad(b, W[1]) + d);
   row('', 'A: without skill', 'B: with skill');
   row('pass rate [95% CI]', rateCell(s.A, c.a), rateCell(s.B, c.b));
-  row('errors (left out)', s.A.errors, s.B.errors);
+  const errs = s.A.errors + s.B.errors;
+  if (errs && c.graded) row('  errors left out', gradedCell(s.A, c.graded.a), gradedCell(s.B, c.graded.b));
+  row('errored (= fail above)', s.A.errors, s.B.errors);
   row('median tokens', s.A.tokensReported ? int(s.A.tokensMedian) : 'not reported', s.B.tokensReported ? int(s.B.tokensMedian) : 'not reported');
   row('mean cost', usd(s.A.costMeanUsd), usd(s.B.costMeanUsd));
   row('median wall time', secs(s.A.wallMedianMs), secs(s.B.wallMedianMs));
   lines.push('');
-  row('per task (pass/graded)', 'A', 'B');
-  for (const t of s.perTask) row(`  ${t.task}`, `${t.A.passes}/${t.A.graded}${t.A.errors ? ` (+${t.A.errors} err)` : ''}`, `${t.B.passes}/${t.B.graded}${t.B.errors ? ` (+${t.B.errors} err)` : ''}`);
+  row('per task (pass/runs)', 'A', 'B');
+  for (const t of s.perTask) row(`  ${t.task}`, `${t.A.passes}/${t.A.runs}${t.A.errors ? ` (${t.A.errors} err)` : ''}`, `${t.B.passes}/${t.B.runs}${t.B.errors ? ` (${t.B.errors} err)` : ''}`);
   lines.push('');
   lines.push(`Verdict: ${c.message}`);
   if (Number.isFinite(s.tokensChange)) lines.push(`Tokens: ${signed(s.tokensChange * 100, '%')} median per run with the skill (descriptive only, not tested for significance).`);
   if (c.plan && c.verdict !== 'better' && c.verdict !== 'worse') {
-    lines.push(`Planning: to reliably detect ${pct(c.plan.from)} -> ${pct(c.plan.to)} you'd need about ${c.plan.perArm} graded runs per arm.`);
+    lines.push(`Planning: to reliably detect ${pct(c.plan.from)} -> ${pct(c.plan.to)} you'd need about ${c.plan.perArm} runs per arm.`);
   }
-  const errs = s.A.errors + s.B.errors;
   if (errs) {
     const first = results.runs.find((r) => r.status === 'error');
-    lines.push(`Warning: ${errs} run(s) errored and were left out of the stats. First error: ${first.error}`);
+    lines.push(`Warning: ${errs} run(s) errored. They count as failures above. First error: ${first ? first.error : 'n/a'}`);
+  }
+  if (results.fixture_changed && results.fixture_changed.length) {
+    lines.push(`ERROR: fixture changed during the run, so these results are not valid: ${results.fixture_changed.join(', ')}`);
   }
   for (const w of results.warnings || []) lines.push(`Warning: ${w}`);
   return lines.join('\n');
@@ -87,6 +108,9 @@ export function markdownReport(results, badgeInfo = badge(results)) {
   L.push(`# skill-ab report`);
   L.push('');
   if (results.dry_run) L.push('> **Dry run.** These numbers come from a fake agent and say nothing about the skill.', '');
+  if (results.fixture_changed && results.fixture_changed.length) {
+    L.push(`> **Not valid:** the original fixture changed during the run (${results.fixture_changed.join(', ')}).`, '');
+  }
   L.push(badgeInfo.markdown);
   L.push('');
   L.push(`- Agent: \`${results.agent}\``);
@@ -98,33 +122,34 @@ export function markdownReport(results, badgeInfo = badge(results)) {
   L.push('');
   L.push('| | A: without skill | B: with skill |');
   L.push('|---|---|---|');
-  L.push(`| Pass rate [95% Wilson CI] | ${rateCell(s.A, c.a)} | ${rateCell(s.B, c.b)} |`);
-  L.push(`| Errored runs (left out) | ${s.A.errors} | ${s.B.errors} |`);
+  L.push(`| Pass rate, errors count as fails [95% Wilson CI] | ${rateCell(s.A, c.a)} | ${rateCell(s.B, c.b)} |`);
+  if (s.A.errors + s.B.errors && c.graded) L.push(`| Pass rate, errors left out | ${gradedCell(s.A, c.graded.a)} | ${gradedCell(s.B, c.graded.b)} |`);
+  L.push(`| Errored runs | ${s.A.errors} | ${s.B.errors} |`);
   L.push(`| Timed out | ${s.A.timeouts} | ${s.B.timeouts} |`);
   L.push(`| Median tokens per run | ${s.A.tokensReported ? int(s.A.tokensMedian) : 'not reported'} | ${s.B.tokensReported ? int(s.B.tokensMedian) : 'not reported'} |`);
   L.push(`| Mean cost per run | ${usd(s.A.costMeanUsd)} | ${usd(s.B.costMeanUsd)} |`);
   L.push(`| Median wall time | ${secs(s.A.wallMedianMs)} | ${secs(s.B.wallMedianMs)} |`);
   L.push('');
-  L.push(`Difference in pass rate (B - A): ${signed(c.diff.diff * 100)} points, 95% CI ${signed(c.diff.low * 100)} to ${signed(c.diff.high * 100)} (Newcombe). Fisher exact test p = ${formatP(c.p)}.`);
+  L.push(`Difference in pass rate (B - A): ${signed(c.diff.diff * 100)} points, 95% CI ${signed(c.diff.low * 100)} to ${signed(c.diff.high * 100)} (Newcombe). Fisher exact test ${pText(c.p)}.`);
   if (Number.isFinite(s.tokensChange)) L.push(`Token change: ${signed(s.tokensChange * 100, '%')} (median per run; descriptive, not tested).`);
   if (c.plan && c.verdict !== 'better' && c.verdict !== 'worse') {
-    L.push(`To reliably detect ${pct(c.plan.from)} -> ${pct(c.plan.to)} (80% power, alpha 0.05) you'd need about ${c.plan.perArm} graded runs per arm.`);
+    L.push(`To reliably detect ${pct(c.plan.from)} -> ${pct(c.plan.to)} (80% power, alpha 0.05) you'd need about ${c.plan.perArm} runs per arm.`);
   }
   L.push('');
   L.push('## Per task');
   L.push('');
-  L.push('| Task | A pass | B pass | A errors | B errors |');
+  L.push('| Task | A pass/runs | B pass/runs | A errors | B errors |');
   L.push('|---|---|---|---|---|');
-  for (const t of s.perTask) L.push(`| ${t.task} | ${t.A.passes}/${t.A.graded} | ${t.B.passes}/${t.B.graded} | ${t.A.errors} | ${t.B.errors} |`);
+  for (const t of s.perTask) L.push(`| ${t.task} | ${t.A.passes}/${t.A.runs} | ${t.B.passes}/${t.B.runs} | ${t.A.errors} | ${t.B.errors} |`);
   L.push('');
   L.push('Per-task counts are small; read them as hints about where the skill matters, not as results.');
   L.push('');
   L.push('## Method');
   L.push('');
   L.push('- Each run starts from a fresh copy of the task fixture. Arm B is the same copy with the skill installed where the agent looks for it.');
-  L.push('- Arms are interleaved in a seeded random order.');
-  L.push('- A run passes only if every grader on its task passes. Runs where the agent or a grader errored are left out.');
-  L.push(`- Pass rates use Wilson 95% intervals; the difference uses Newcombe's interval; the test is two-sided Fisher exact on pass/fail counts pooled across tasks. Below ${MIN_RUNS_PER_ARM} graded runs per arm, a non-significant result is reported as "too small to tell".`);
+  L.push('- Each run gets its own temp folder. Runs go in batches that are all one arm, in a seeded random order. The skill is removed again before graders run, so graders see the same tree in both arms.');
+  L.push('- A run passes only if every grader on its task passes. A run where the agent or a grader errored counts as a fail in the headline numbers. The comparison is also done with errored runs left out, and "better"/"worse" is only claimed when both agree.');
+  L.push(`- Pass rates use Wilson 95% intervals; the difference uses Newcombe's interval; the test is two-sided Fisher exact on pass/fail counts pooled across tasks. Below ${MIN_RUNS_PER_ARM} runs per arm, a non-significant result is reported as "too small to tell".`);
   L.push('- Results only describe these tasks with this agent and model. They do not generalise to other tasks.');
   const errs = results.runs.filter((r) => r.status === 'error');
   if (errs.length) {
