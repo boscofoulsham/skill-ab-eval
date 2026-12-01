@@ -132,7 +132,10 @@ log(JSON.stringify({ installed, leaked: leaked.length }));
 emit('ok');`,
   );
   const log = path.join(d, 'log.txt');
-  const r = cli(d, ['run', '--skill', 'my-skill', '--agent-bin', agent, '--n', '3', '--concurrency', '4', '--out', 'out'], { REVIEW_LOG: log });
+  // Own temp dir, so copies made by other test files running in parallel
+  // can't show up as false leaks.
+  const t = tmp('skill-ab-review-tmpdir-');
+  const r = cli(d, ['run', '--skill', 'my-skill', '--agent-bin', agent, '--n', '3', '--concurrency', '4', '--out', 'out'], { REVIEW_LOG: log, TMPDIR: t });
   assert.equal(r.status, 0, r.stderr);
   const lines = readLog(log).map((l) => JSON.parse(l));
   const aLeaks = lines.filter((l) => !l.installed && l.leaked > 0).length;
