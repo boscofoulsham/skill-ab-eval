@@ -8,6 +8,11 @@ import { detectSkill } from '../src/skill.js';
 import { fingerprint } from '../src/fixture.js';
 import { tmp, write } from './helpers.js';
 
+const keptDirs = [];
+process.on('exit', () => {
+  for (const d of keptDirs) fs.rmSync(d, { recursive: true, force: true });
+});
+
 const SKILL = '---\nname: careful-coder\ndescription: test skill\n---\nRun the tests.\n';
 
 function setup(tasks, extra = {}) {
@@ -66,6 +71,7 @@ test('isolation: fixture is untouched, work happens in copies, skill only in arm
   const { base, config, skill } = setup([FIX_TASK]);
   const before = fingerprint(path.join(base, 'fx'));
   const r = await runExperiment({ config, skill, agent: 'claude', n: 2, dryRun: true, keepWorkdirs: true, env: byArm() });
+  keptDirs.push(...r.keptWorkdirs);
   assert.equal(fingerprint(path.join(base, 'fx')), before);
   for (const run of r.runs) {
     assert.ok(r.keptWorkdirs.includes(path.dirname(run.workdir)));
@@ -160,6 +166,7 @@ console.log(JSON.stringify({ type: 'result', subtype: 'success', is_error: false
   fs.chmodSync(bin, 0o755);
   const cfg = { ...config, agentArgs: { claude: ['--model', 'sonnet'], codex: [] } };
   const r = await runExperiment({ config: cfg, skill, agent: 'claude', n: 1, agentBin: bin, keepWorkdirs: true });
+  keptDirs.push(...r.keptWorkdirs);
   for (const run of r.runs) {
     assert.equal(run.status, 'pass');
     const argv = JSON.parse(fs.readFileSync(path.join(run.workdir, 'argv.json'), 'utf8'));
