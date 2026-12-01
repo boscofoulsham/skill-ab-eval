@@ -54,7 +54,7 @@ npx skill-ab run --skill ./my-skill --agent claude --n 5   # real runs, costs to
 
 ## How it works
 
-1. For each task and each repetition, skill-ab copies the task's fixture folder into a fresh temp folder. Arm A gets the copy as-is. Arm B gets the same copy with the skill installed where the agent looks for it: `.claude/skills/<name>/` for Claude Code, `.agents/skills/<name>/` for Codex, or the instructions file as `CLAUDE.md` / `AGENTS.md`.
+1. For each task and each repetition, skill-ab copies the task's fixture folder into a fresh temp folder. Arm A gets the copy as-is. Arm B gets the same copy with the skill installed where the agent looks for it: `.claude/skills/<name>/` for Claude Code, `.agents/skills/<name>/` for Codex, or the instructions file as `CLAUDE.md` / `AGENTS.md` (added to the end if the fixture already has one).
 2. It runs the agent headless in that folder: `claude -p "<prompt>" --output-format json --permission-mode acceptEdits --no-session-persistence`, or `codex exec --json --sandbox workspace-write --skip-git-repo-check --ephemeral "<prompt>"`. Arms are interleaved in a seeded random order.
 3. Graders score the result. A run passes only if all of its graders pass.
 4. Tokens, cost and wall time come from the agent's own JSON output (Claude Code reports cost; Codex reports tokens only).
@@ -116,7 +116,7 @@ What skill-ab does differently: the A/B comparison is the whole tool and runs fr
 
 ## Limits
 
-- **The README numbers come from `--dry-run`.** The Claude Code adapter was checked against a real `claude -p --output-format json` result from Claude Code 2.1.333 (a logged-out run, saved in `test/fixtures/`) and the [SDK result type docs](https://code.claude.com/docs/en/agent-sdk/typescript). A full paid run wasn't done while building this.
+- **The README numbers come from `--dry-run`.** For Claude Code, the exact flags skill-ab passes were run against Claude Code 2.1.333 (it accepts them), and the output parser was checked against a real `claude -p --output-format json` result (from a logged-out run, saved in `test/fixtures/`) and the [SDK result type docs](https://code.claude.com/docs/en/agent-sdk/typescript). A full logged-in run with real token spend wasn't done while building this.
 - **Codex support is built from the docs only.** The `codex exec --json` event format follows [the non-interactive docs](https://learn.chatgpt.com/docs/non-interactive-mode) and its sample output; it hasn't been run against a live Codex. The [skills docs](https://learn.chatgpt.com/docs/build-skills) list `.agents/skills` but don't say whether `codex exec` loads them. Codex doesn't report cost, and skill-ab counts tokens as `input_tokens + output_tokens` (assuming cached tokens are part of input, as in OpenAI's usage format).
 - **Arm A is not a blank agent.** Your user-level setup loads in both arms: `~/.claude/CLAUDE.md`, `~/.claude/skills`, plugins, skills synced from claude.ai, `~/.codex/AGENTS.md`. That's fair for an A/B, but if the skill under test is also installed for your user, arm A has it too. skill-ab warns when it finds a same-named skill in `~/.claude/skills` or `~/.agents/skills`; it doesn't check the other places.
 - **Not a sandbox.** Each run works in a temp copy, but the agent runs as you. Claude gets `acceptEdits` by default, so shell commands are denied unless you allow them in `agent_args`. Codex uses its `workspace-write` sandbox. If you allow more, the agent can do more.

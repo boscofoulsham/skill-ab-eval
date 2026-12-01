@@ -92,17 +92,25 @@ function checkName(name, dir) {
 export function installSkill(skill, workdir, agent) {
   const written = [];
   if (skill.kind === 'instructions') {
-    const target = path.join(workdir, INSTRUCTION_FILES[agent]);
+    let name = INSTRUCTION_FILES[agent];
+    // Claude Code reads a project's AGENTS.md only when there is no CLAUDE.md
+    // (https://code.claude.com/docs/en/memory#agents-md). If the fixture relies
+    // on AGENTS.md, creating CLAUDE.md would hide it in arm B, so add to
+    // AGENTS.md instead.
+    if (agent === 'claude' && fs.existsSync(path.join(workdir, 'AGENTS.md')) && !['CLAUDE.md', 'CLAUDE.local.md', path.join('.claude', 'CLAUDE.md')].some((f) => fs.existsSync(path.join(workdir, f)))) {
+      name = 'AGENTS.md';
+    }
+    const target = path.join(workdir, name);
     const body = fs.readFileSync(skill.path, 'utf8');
     if (fs.existsSync(target)) {
       // The fixture already has its own instructions: keep them and add ours
       // after, so arm B = arm A + the file under test.
       const existing = fs.readFileSync(target, 'utf8');
       fs.writeFileSync(target, `${existing.replace(/\s*$/, '')}\n\n${body}`);
-      written.push(`${INSTRUCTION_FILES[agent]} (appended)`);
+      written.push(`${name} (appended)`);
     } else {
       fs.writeFileSync(target, body);
-      written.push(INSTRUCTION_FILES[agent]);
+      written.push(name);
     }
     return written;
   }

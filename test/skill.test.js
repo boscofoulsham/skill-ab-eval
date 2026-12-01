@@ -79,3 +79,13 @@ test('finds user-level copies that would leak into arm A', () => {
   assert.deepEqual(findGlobalCopies(s, 'codex', home), [path.join(home, '.agents/skills/careful-coder')]);
   assert.deepEqual(findGlobalCopies(s, 'claude', tmp()), []);
 });
+
+test('claude + fixture that relies on AGENTS.md: instructions are appended there, not hidden behind a new CLAUDE.md', () => {
+  const src = write(tmp(), { 'rules.md': 'Use tabs.' });
+  const s = detectSkill(path.join(src, 'rules.md'));
+  const w = write(tmp(), { 'AGENTS.md': 'Project rules.' });
+  assert.deepEqual(installSkill(s, w, 'claude'), ['AGENTS.md (appended)']);
+  assert.equal(fs.existsSync(path.join(w, 'CLAUDE.md')), false);
+  const w2 = write(tmp(), { 'AGENTS.md': 'Project rules.', 'CLAUDE.md': 'Claude rules.' });
+  assert.deepEqual(installSkill(s, w2, 'claude'), ['CLAUDE.md (appended)']);
+});
