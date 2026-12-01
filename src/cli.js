@@ -135,7 +135,7 @@ async function cmdRun(argv) {
     onProgress: ({ done, total: t, record }) => {
       const line = `[${done}/${t}] ${record.task} ${record.arm === 'A' ? 'without' : 'with'} skill #${record.rep}: ${record.status}${record.status === 'error' ? ` (${record.error})` : ''}`;
       if (isTTY) process.stderr.write(`\r\x1b[K${line}${done === t ? '\n' : ''}`);
-      else if (record.status === 'error') err(line);
+      else err(line);
     },
   });
   process.off('SIGINT', onSignal);
