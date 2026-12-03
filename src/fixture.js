@@ -24,13 +24,46 @@ export function readGitPointer(file) {
   return m ? m[1] : null;
 }
 
-// Environment for the git commands below, without variables that would point
-// git at some other repository than the one we name.
-function gitEnv() {
-  const env = { ...process.env };
-  for (const k of ['GIT_DIR', 'GIT_WORK_TREE', 'GIT_INDEX_FILE', 'GIT_COMMON_DIR', 'GIT_OBJECT_DIRECTORY', 'GIT_ALTERNATE_OBJECT_DIRECTORIES', 'GIT_NAMESPACE']) delete env[k];
-  return env;
+// Variables that tell git which repository, index or object store to use
+// instead of finding the one around the current directory. Taken from
+// `git rev-parse --local-env-vars` (the list git itself clears before working
+// in another repo, e.g. a submodule; https://git-scm.com/docs/git-rev-parse),
+// plus GIT_NAMESPACE and GIT_QUARANTINE_PATH (set for pre-receive hooks).
+// git exports GIT_DIR and friends to hooks, so skill-ab-eval started from a
+// hook would otherwise send every run's git commands to the user's repo.
+export const REPO_GIT_ENV = [
+  'GIT_ALTERNATE_OBJECT_DIRECTORIES',
+  'GIT_CONFIG',
+  'GIT_CONFIG_PARAMETERS',
+  'GIT_CONFIG_COUNT',
+  'GIT_OBJECT_DIRECTORY',
+  'GIT_DIR',
+  'GIT_WORK_TREE',
+  'GIT_IMPLICIT_WORK_TREE',
+  'GIT_GRAFT_FILE',
+  'GIT_INDEX_FILE',
+  'GIT_NO_REPLACE_OBJECTS',
+  'GIT_REPLACE_REF_BASE',
+  'GIT_PREFIX',
+  'GIT_SHALLOW_FILE',
+  'GIT_COMMON_DIR',
+  'GIT_NAMESPACE',
+  'GIT_QUARANTINE_PATH',
+];
+
+// A copy of env without REPO_GIT_ENV (and the GIT_CONFIG_KEY_<n> /
+// GIT_CONFIG_VALUE_<n> pairs that go with GIT_CONFIG_COUNT). Used for
+// skill-ab-eval's own git commands and for every agent, judge and grader, so
+// git in a run's folder always means the copy's own repo (or none).
+export function withoutRepoGitEnv(env = process.env) {
+  const out = { ...env };
+  for (const k of Object.keys(out)) {
+    if (REPO_GIT_ENV.includes(k) || /^GIT_CONFIG_(KEY|VALUE)_\d+$/.test(k)) delete out[k];
+  }
+  return out;
 }
+
+const gitEnv = () => withoutRepoGitEnv(process.env);
 
 function git(args, cwd) {
   const r = spawnSync('git', args, { cwd, env: gitEnv(), encoding: 'utf8' });
@@ -43,15 +76,17 @@ export class GitCopyError extends Error {}
 
 // Make `gitDest` (the copy's .git) a standalone repository with the same
 // refs, HEAD, index and config as the worktree/submodule at `workTree`.
-// `git clone --mirror` from a local path copies or hard-links the object
-// files (git never edits an object file in place, so a hard link can't carry
-// a write back) and sets up no alternates, so nothing the agent does in the
-// copy reaches the original. https://git-scm.com/docs/git-clone (--local, --mirror)
+// `git clone --mirror --no-hardlinks` copies every object file (no hard
+// links: an agent that chmods and rewrites an object file in its copy would
+// otherwise corrupt the same file in the user's repo) and sets up no
+// alternates, so nothing the agent does in the copy reaches the original.
+// The cost is one full copy of the objects per run.
+// https://git-scm.com/docs/git-clone (--local, --no-hardlinks, --mirror)
 export function detachGitCopy(workTree, gitDest) {
   try {
     const gitDir = git(['rev-parse', '--path-format=absolute', '--git-dir'], workTree);
     const commonDir = git(['rev-parse', '--path-format=absolute', '--git-common-dir'], workTree);
-    git(['clone', '--quiet', '--mirror', '--', workTree, gitDest], workTree);
+    git(['clone', '--quiet', '--mirror', '--no-hardlinks', '--', workTree, gitDest], workTree);
     // The repo's own config (user.name, hooks, remotes), as a plain `.git`
     // folder copy would have it, minus anything tying it to the original.
     fs.copyFileSync(path.join(commonDir, 'config'), path.join(gitDest, 'config'));
@@ -71,7 +106,7 @@ export function detachGitCopy(workTree, gitDest) {
   } catch (err) {
     fs.rmSync(gitDest, { recursive: true, force: true });
     throw new GitCopyError(
-      `${workTree} is a git worktree or submodule (its .git file points outside the fixture), and skill-ab couldn't make a standalone copy of it: ${err.message}. ` +
+      `${workTree} is a git worktree or submodule (its .git file points outside the fixture), and skill-ab-eval couldn't make a standalone copy of it: ${err.message}. ` +
         'Use a plain clone (with a .git folder) as the fixture instead.',
     );
   }
@@ -119,10 +154,20 @@ function resolveReal(p) {
 // Symlinks are recreated only when they point inside the fixture. A link that
 // points outside would let the agent write through it to a real file, so it
 // is skipped and reported instead.
+//
+// In a copied `.git` folder, `worktrees/<id>/gitdir` names a linked worktree
+// by path, and `git worktree repair` / `remove` act on whatever it names
+// (https://git-scm.com/docs/gitrepository-layout, "worktrees/<id>/gitdir").
+// So a link to a worktree outside the fixture is left out of the copy (the
+// copy then simply has no such worktree), and a link to one inside the
+// fixture is pointed at the copy of that worktree.
 export function copyFixture(src, dest) {
   const root = fs.realpathSync(src);
+  const destRoot = path.resolve(dest);
   const skipped = [];
   const gitDetached = [];
+  const worktreeLinksDropped = [];
+  const inside = (p) => p === root || p.startsWith(root + path.sep);
   const walk = (from, to) => {
     const st = fs.lstatSync(from);
     if (st.isSymbolicLink()) {
@@ -143,8 +188,16 @@ export function copyFixture(src, dest) {
       return;
     }
     if (st.isDirectory()) {
+      const link = worktreeLink(from);
+      if (link && !inside(link.target)) {
+        worktreeLinksDropped.push({ admin: path.relative(root, from).split(path.sep).join('/'), worktree: link.target });
+        return;
+      }
       fs.mkdirSync(to, { recursive: true });
       for (const name of fs.readdirSync(from)) walk(path.join(from, name), path.join(to, name));
+      if (link && link.absolute) {
+        fs.writeFileSync(path.join(to, 'gitdir'), `${path.join(destRoot, path.relative(root, link.target))}\n`);
+      }
       return;
     }
     if (st.isFile() && path.basename(from) === '.git') {
@@ -171,7 +224,25 @@ export function copyFixture(src, dest) {
   };
   if (fs.existsSync(dest)) throw new Error(`refusing to copy fixture into existing path ${dest}`);
   walk(root, dest);
-  return { skipped, gitDetached };
+  return { skipped, gitDetached, worktreeLinksDropped };
+}
+
+// If dir is a linked worktree's admin folder inside a git dir
+// (<gitdir>/worktrees/<id>, holding a `gitdir` file), returns where that file
+// points ({ target: the worktree's .git file, absolute }), else null. git
+// writes an absolute path, or one relative to the admin folder when
+// worktree.useRelativePaths is set.
+function worktreeLink(dir) {
+  const parent = path.dirname(dir);
+  if (path.basename(parent) !== 'worktrees' || !fs.existsSync(path.join(path.dirname(parent), 'HEAD'))) return null;
+  let text;
+  try {
+    text = fs.readFileSync(path.join(dir, 'gitdir'), 'utf8').trim();
+  } catch {
+    return null;
+  }
+  if (!text) return null;
+  return { target: resolveReal(path.resolve(dir, text)), absolute: path.isAbsolute(text) };
 }
 
 // Hash of every path, type, mode and file content under dir. Changes if

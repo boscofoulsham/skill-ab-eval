@@ -11,7 +11,7 @@ import fs from 'node:fs';
 import path from 'node:path';
 import { fileURLToPath } from 'node:url';
 import { AGENTS } from './agents.js';
-import { copyFixture, fingerprint, makeTempRoot, removeDir, keepTempDir, outsideGitPointers, detachGitCopy, GitCopyError } from './fixture.js';
+import { copyFixture, fingerprint, makeTempRoot, removeDir, keepTempDir, outsideGitPointers, detachGitCopy, GitCopyError, withoutRepoGitEnv } from './fixture.js';
 import { installSkill, uninstallSkill, preflightContamination, findNearCopies, codexInstructionWarnings } from './skill.js';
 import { runGrader } from './graders.js';
 import { runProcess } from './proc.js';
@@ -181,7 +181,11 @@ function fakeSkillMarker(skill) {
 }
 
 export async function runExperiment(opts) {
-  const { config, skill, agent, n, dryRun = false, agentBin = null, concurrency = 1, seed = 1, keepWorkdirs = false, onProgress = () => {}, onWarning = () => {}, env = process.env } = opts;
+  const { config, skill, agent, n, dryRun = false, agentBin = null, concurrency = 1, seed = 1, keepWorkdirs = false, onProgress = () => {}, onWarning = () => {} } = opts;
+  // No GIT_DIR, GIT_WORK_TREE, GIT_INDEX_FILE etc. from the calling shell (git
+  // sets them for hooks): with them, an agent's or grader's `git commit` in
+  // its copy would land in that other repo. See withoutRepoGitEnv.
+  const env = withoutRepoGitEnv(opts.env || process.env);
   const adapter = AGENTS[agent];
   if (!adapter) throw new PreflightError(`unknown agent "${agent}" (use claude or codex)`);
   const preWarnings = preflight({ config, skill, agent, dryRun, agentBin, env });
@@ -227,10 +231,16 @@ export async function runExperiment(opts) {
     const record = { task: task.id, arm, rep: rep + 1, batch: job.batch, status: 'error', timedOut: false, exitCode: null, wallMs: null, tokens: null, costUsd: null, turns: null, graders: [], error: null };
     try {
       if (task.fixture) {
-        const { skipped } = copyFixture(task.fixture, workdir);
+        const { skipped, worktreeLinksDropped } = copyFixture(task.fixture, workdir);
         // (A .git file pointing outside the fixture becomes a standalone repo
         // in the copy; preflight already said so.)
         if (skipped.length) warnings.add(`${task.id}: skipped symlinks pointing outside the fixture: ${skipped.join(', ')}`);
+        if (worktreeLinksDropped.length) {
+          warnings.add(
+            `${task.id}: the fixture's repo has linked worktrees outside the fixture (${worktreeLinksDropped.map((w) => w.worktree).join(', ')}); ` +
+              "each copy leaves them out, so git worktree commands in a run can't touch them.",
+          );
+        }
       } else {
         fs.mkdirSync(workdir);
       }
