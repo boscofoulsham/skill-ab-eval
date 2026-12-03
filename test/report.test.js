@@ -145,3 +145,16 @@ test('tokens, cost and wall time cover errored runs too; the badge shows tokens 
   assert.match(terminalReport(res2), /Not on the badge: tokens were reported for 20\/20 runs in A and 19\/20 in B/);
   assert.match(markdownReport(res2), /Total cost/);
 });
+
+test('with errored runs, the badge token figure is the change closer to zero (errors cannot inflate a saving)', () => {
+  // Reviewer's round-5 probe shape: finished B runs ~1% cheaper, cheap early errors pull B's all-runs median down.
+  const runs = [];
+  for (let i = 0; i < 20; i++) runs.push({ task: 't1', arm: 'A', rep: i + 1, status: i < 4 ? 'pass' : 'fail', tokens: { total: 1000 }, costUsd: 0.01, wallMs: 1000, timedOut: false });
+  for (let i = 0; i < 20; i++) runs.push({ task: 't1', arm: 'B', rep: i + 1, status: i < 18 ? 'pass' : 'fail', tokens: { total: 990 }, costUsd: 0.01, wallMs: 1000, timedOut: false });
+  for (let i = 0; i < 25; i++) runs.push({ task: 't1', arm: 'B', rep: 21 + i, status: 'error', error: 'died early', tokens: { total: 100 }, costUsd: 0.001, wallMs: 10, timedOut: false });
+  const r = { tool: 'skill-ab', created_at: '2026-12-01T00:00:00.000Z', dry_run: false, agent: 'claude', skill: { names: ['s'], kind: 'skill' }, n: 20, seed: 1, tasks: [{ id: 't1' }], warnings: [], runs, summary: summarize(runs, ['t1']) };
+  assert.ok(r.summary.tokensChange < -0.5, `all-runs change should be a big "saving" here, got ${r.summary.tokensChange}`);
+  const m = badge(r).message;
+  const tok = m.match(/([+-]\d+)% tokens/);
+  if (tok) assert.ok(Math.abs(Number(tok[1])) <= 1, `badge token figure must not exceed the finished-runs change, got: ${m}`);
+});

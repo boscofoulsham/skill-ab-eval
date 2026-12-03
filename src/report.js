@@ -73,7 +73,14 @@ export function badge(results) {
     // (otherwise the two medians cover different runs), and, with errored
     // runs, only when leaving them out doesn't change the direction (see
     // summarize).
-    if (Number.isFinite(s.tokensChange) && s.tokensComplete && s.tokensAgree !== false) parts.push(`${signed(s.tokensChange * 100, '%')} tokens`);
+    // With errored runs, the badge shows whichever of the two changes (all runs,
+    // finished runs only) is closer to zero, so errors can't inflate the size of
+    // a saving or a cost either.
+    if (Number.isFinite(s.tokensChange) && s.tokensComplete && s.tokensAgree !== false) {
+      let t = s.tokensChange;
+      if (errors && Number.isFinite(s.tokensChangeGraded) && Math.abs(s.tokensChangeGraded) < Math.abs(t)) t = s.tokensChangeGraded;
+      parts.push(`${signed(t * 100, '%')} tokens`);
+    }
     parts.push(`n=${n}/arm`);
     if (errors) parts.push(`${errors} errored`);
     message = parts.join(', ');
