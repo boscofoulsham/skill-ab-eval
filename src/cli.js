@@ -1,10 +1,11 @@
 import fs from 'node:fs';
+import crypto from 'node:crypto';
 import path from 'node:path';
 import { parseArgs } from 'node:util';
 import { loadConfig, ConfigError } from './config.js';
 import { detectSkill, findGlobalCopies } from './skill.js';
-import { runExperiment, summarize } from './runner.js';
-import { cleanupTempDirs } from './fixture.js';
+import { runExperiment, summarize, effectiveConcurrency } from './runner.js';
+import { cleanupTempDirs, keepLiveTempDirs, keptTempDirs } from './fixture.js';
 import { badge, markdownReport, terminalReport } from './report.js';
 import { initProject } from './init.js';
 import { killAllChildren } from './proc.js';
@@ -27,8 +28,8 @@ run options:
   --dry-run            use a fake agent: no tokens spent, simulated numbers
   --out <dir>          where to write results (default skill-ab-results/<timestamp>)
   --force              allow writing into an --out folder that already has files
-  --concurrency <n>    agent runs at the same time (default 1)
-  --seed <number>      seed for run order (default 1)
+  --concurrency <n>    agent runs at the same time (default 1; capped so runs go in 10+ A/B batch pairs)
+  --seed <number>      seed for run order (default: random, printed so you can repeat it)
   --agent-bin <path>   path to the agent CLI if it isn't on PATH as claude/codex
   --keep-workdirs      keep the throwaway working copies for inspection
   --json               print results.json to stdout instead of the table
@@ -88,7 +89,7 @@ async function cmdRun(argv) {
   if (!['claude', 'codex'].includes(values.agent)) throw new ConfigError('--agent must be claude or codex');
   const n = intOpt(values.n, 'n', 5);
   const concurrency = intOpt(values.concurrency, 'concurrency', 1);
-  const seed = intOpt(values.seed, 'seed', 1, 0);
+  const seed = intOpt(values.seed, 'seed', crypto.randomInt(0, 2 ** 31), 0);
   const config = loadConfig(values.config);
   if (values.tasks) {
     const want = values.tasks.split(',').map((s) => s.trim()).filter(Boolean);
@@ -107,25 +108,43 @@ async function cmdRun(argv) {
 
   const log = values.json ? err : out;
   const total = 2 * n * config.tasks.length;
-  log(`${dryRun ? 'DRY RUN (fake agent). ' : ''}${total} agent runs: ${config.tasks.length} task(s) x ${n} x 2 arms, agent ${values.agent}, skill ${skill.names.join(', ')}`);
+  log(`${dryRun ? 'DRY RUN (fake agent). ' : ''}${total} agent runs: ${config.tasks.length} task(s) x ${n} x 2 arms, agent ${values.agent}, skill ${skill.names.join(', ')}, seed ${seed}${values.seed === undefined ? ` (pass --seed ${seed} to repeat this run order)` : ''}`);
+  const usedConcurrency = effectiveConcurrency(config.tasks.length * n, concurrency);
+  if (usedConcurrency < concurrency) {
+    log(`Running ${usedConcurrency} at a time, not ${concurrency}, so the runs go in at least 10 A/B batch pairs (fewer pairs would mix up the skill's effect with drift over time).`);
+  }
+  const userWarnings = [];
   if (!dryRun) {
     for (const p of findGlobalCopies(skill, values.agent)) {
-      err(`Warning: ${p} is installed for your user, so it may load in arm A too. Move it aside for a clean comparison.`);
+      const w = `${p} is installed for your user and matches the skill under test, so it may load in arm A too. Move it aside for a clean comparison.`;
+      userWarnings.push(w);
+      err(`Warning: ${w}`);
     }
   }
 
+  // Agents run in their own process groups, so a closed terminal or a signal
+  // to skill-ab doesn't reach them. Kill them ourselves and clean up.
+  const keep = values['keep-workdirs'];
   const onSignal = () => {
     killAllChildren();
-    if (values['keep-workdirs']) {
-      err('\nstopped; agent processes killed. Working copies were kept (--keep-workdirs) in your temp folder under skill-ab-*.');
+    if (keep) {
+      const kept = [...keptTempDirs(), ...keepLiveTempDirs()];
+      err(`\nstopped; agent processes killed. Working copies were kept (--keep-workdirs), ${kept.length} folder(s):`);
+      for (const d of kept) err(`  ${d}`);
     } else {
       cleanupTempDirs();
       err('\nstopped; agent processes killed and throwaway copies removed. No results were written.');
     }
     process.exit(130);
   };
-  process.on('SIGINT', onSignal);
-  process.on('SIGTERM', onSignal);
+  // Safety net for crashes: never leave agents running or copies behind.
+  const onExit = () => {
+    killAllChildren();
+    if (!keep) cleanupTempDirs();
+  };
+  const SIGNALS = ['SIGINT', 'SIGTERM', 'SIGHUP'];
+  for (const sig of SIGNALS) process.on(sig, onSignal);
+  process.on('exit', onExit);
 
   const isTTY = process.stderr.isTTY;
   const results = await runExperiment({
@@ -137,15 +156,17 @@ async function cmdRun(argv) {
     agentBin: values['agent-bin'] ? path.resolve(values['agent-bin']) : null,
     concurrency,
     seed,
-    keepWorkdirs: values['keep-workdirs'],
+    keepWorkdirs: keep,
+    onWarning: (w) => err(`Warning: ${w}`),
     onProgress: ({ done, total: t, record }) => {
       const line = `[${done}/${t}] ${record.task} ${record.arm === 'A' ? 'without' : 'with'} skill #${record.rep}: ${record.status}${record.status === 'error' ? ` (${record.error})` : ''}`;
       if (isTTY) process.stderr.write(`\r\x1b[K${line}${done === t ? '\n' : ''}`);
       else err(line);
     },
   });
-  process.off('SIGINT', onSignal);
-  process.off('SIGTERM', onSignal);
+  for (const sig of SIGNALS) process.off(sig, onSignal);
+  process.off('exit', onExit);
+  results.warnings.push(...userWarnings);
 
   const b = writeOutputs(results, outDir);
   if (values.json) {
@@ -156,7 +177,10 @@ async function cmdRun(argv) {
     out('');
     out(`Badge:  ${b.markdown}`);
     out(`Wrote:  ${path.relative(process.cwd(), outDir) || '.'}/{results.json,report.md,badge.md}`);
-    if (results.keptWorkdirs) out(`Kept ${results.keptWorkdirs.length} working copies (paths in results.json, one folder per run, e.g. ${results.keptWorkdirs[0]})`);
+    if (results.keptWorkdirs) {
+      out(`Kept ${results.keptWorkdirs.length} working copies (one folder per run, also listed in results.json):`);
+      for (const d of results.keptWorkdirs) out(`  ${d}`);
+    }
   }
   if (results.fixture_changed.length) {
     err(`skill-ab: fixture changed during the run, so these results are not valid: ${results.fixture_changed.join(', ')}. Results were saved for inspection.`);

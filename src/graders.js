@@ -1,7 +1,8 @@
 // Graders decide whether one agent run passed. A run passes only if every
 // grader on its task passes. A grader that can't reach a verdict (judge
-// crashed, unreadable answer) marks the run as an error instead, so it is
-// left out of the stats rather than counted as a failure.
+// crashed, unreadable answer) marks the run as an error. Errors count as
+// fails in the headline numbers and are also shown separately; the comparison
+// with errors left out is a second reading (see compareWithErrors in stats.js).
 import fs from 'node:fs';
 import path from 'node:path';
 import { runProcess } from './proc.js';

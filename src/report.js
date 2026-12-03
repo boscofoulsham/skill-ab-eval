@@ -1,5 +1,5 @@
 // Turn results into a terminal table, a Markdown report and a badge.
-import { pText, MIN_RUNS_PER_ARM } from './stats.js';
+import { pText, MIN_RUNS_PER_ARM, MIN_BATCH_PAIRS } from './stats.js';
 
 const pct = (x) => (Number.isFinite(x) ? `${Math.round(x * 100)}%` : 'n/a');
 const signed = (x, unit = '') => (Number.isFinite(x) ? `${x > 0 ? '+' : x < 0 ? '-' : '±'}${Math.abs(Math.round(x))}${unit}` : 'n/a');
@@ -22,6 +22,7 @@ function gradedCell(arm, ci) {
 const SUFFIX = {
   'too-small': ' (too few runs)',
   'errors-disagree': ' (inconclusive: errors)',
+  'few-batches': ' (too few batches)',
 };
 
 // shields.io static badge: https://img.shields.io/badge/<label>-<message>-<color>
@@ -69,7 +70,7 @@ export function terminalReport(results) {
   const c = s.comparison;
   const lines = [];
   if (results.dry_run) lines.push('DRY RUN: fake agent, simulated numbers. Nothing here says anything about your skill.', '');
-  lines.push(`skill-ab  agent: ${results.agent}  skill: ${results.skill.names.join(', ')} (${results.skill.kind})  tasks: ${results.tasks.length}  runs per task per arm: ${results.n}`);
+  lines.push(`skill-ab  agent: ${results.agent}  skill: ${results.skill.names.join(', ')} (${results.skill.kind})  tasks: ${results.tasks.length}  runs per task per arm: ${results.n}${results.seed !== undefined ? `  seed: ${results.seed}` : ''}`);
   lines.push('');
   const W = [26, 30, 30];
   const row = (a, b, d) => lines.push(pad(a, W[0]) + pad(b, W[1]) + d);
@@ -87,7 +88,7 @@ export function terminalReport(results) {
   lines.push('');
   lines.push(`Verdict: ${c.message}`);
   if (Number.isFinite(s.tokensChange)) lines.push(`Tokens: ${signed(s.tokensChange * 100, '%')} median per run with the skill (descriptive only, not tested for significance).`);
-  if (c.plan && !['better', 'worse', 'no-data'].includes(c.verdict)) {
+  if (c.plan && !['better', 'worse', 'no-data', 'few-batches'].includes(c.verdict)) {
     lines.push(`Planning: to reliably detect ${pct(c.plan.from)} -> ${pct(c.plan.to)} you'd need about ${c.plan.perArm} runs per arm.`);
   }
   if (errs) {
@@ -115,7 +116,7 @@ export function markdownReport(results, badgeInfo = badge(results)) {
   L.push('');
   L.push(`- Agent: \`${results.agent}\``);
   L.push(`- Skill: ${results.skill.names.map((x) => `\`${x}\``).join(', ')} (${results.skill.kind})`);
-  L.push(`- Tasks: ${results.tasks.length}, runs per task per arm: ${results.n}, seed: ${results.seed}`);
+  L.push(`- Tasks: ${results.tasks.length}, runs per task per arm: ${results.n}, seed: ${results.seed}${Number.isInteger(s.batchPairs) ? `, A/B batch pairs: ${s.batchPairs}` : ''}`);
   L.push(`- Date: ${results.created_at}`);
   L.push('');
   L.push(`**Verdict:** ${c.message}`);
@@ -132,7 +133,7 @@ export function markdownReport(results, badgeInfo = badge(results)) {
   L.push('');
   L.push(`Difference in pass rate (B - A): ${signed(c.diff.diff * 100)} points, 95% CI ${signed(c.diff.low * 100)} to ${signed(c.diff.high * 100)} (Newcombe). Fisher exact test ${pText(c.p)}.`);
   if (Number.isFinite(s.tokensChange)) L.push(`Token change: ${signed(s.tokensChange * 100, '%')} (median per run; descriptive, not tested).`);
-  if (c.plan && !['better', 'worse', 'no-data'].includes(c.verdict)) {
+  if (c.plan && !['better', 'worse', 'no-data', 'few-batches'].includes(c.verdict)) {
     L.push(`To reliably detect ${pct(c.plan.from)} -> ${pct(c.plan.to)} (80% power, alpha 0.05) you'd need about ${c.plan.perArm} runs per arm.`);
   }
   L.push('');
@@ -147,7 +148,7 @@ export function markdownReport(results, badgeInfo = badge(results)) {
   L.push('## Method');
   L.push('');
   L.push('- Each run starts from a fresh copy of the task fixture. Arm B is the same copy with the skill installed where the agent looks for it.');
-  L.push('- Each run gets its own temp folder. Runs go in batches that are all one arm, in a seeded random order. The skill is removed again before graders run, so graders see the same tree in both arms.');
+  L.push(`- Each run gets its own temp folder. Runs go in batches that are all one arm, paired A/B in ABBA order from a seeded random start, with the batch size capped so there are at least ${MIN_BATCH_PAIRS} pairs when there are enough runs. Below ${MIN_BATCH_PAIRS} pairs a significant result is not called better or worse. The skill is removed again before graders run, so graders see the same tree in both arms.`);
   L.push('- A run passes only if every grader on its task passes. A run where the agent or a grader errored counts as a fail in the headline numbers. The comparison is also done with errored runs left out, and "better"/"worse" is only claimed when both agree.');
   L.push(`- Pass rates use Wilson 95% intervals; the difference uses Newcombe's interval; the test is two-sided Fisher exact on pass/fail counts pooled across tasks. Below ${MIN_RUNS_PER_ARM} runs per arm, a non-significant result is reported as "too small to tell".`);
   L.push('- Results only describe these tasks with this agent and model. They do not generalise to other tasks.');

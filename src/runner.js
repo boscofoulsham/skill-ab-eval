@@ -1,19 +1,21 @@
 // Run every task N times in each arm, in throwaway copies of its fixture.
 //   Arm A: the fixture as-is (no skill).
 //   Arm B: the fixture plus the skill installed where the agent looks for it.
-// Runs go in batches of `concurrency` jobs. Every batch is a single arm, so
-// an arm A agent never runs next to a live arm B copy it could peek into.
-// Batch order is seeded-random so slow drift (rate limits, model updates,
-// caching) doesn't land on one arm only.
+// Runs go in batches of up to `concurrency` jobs. Every batch is a single arm,
+// so an arm A agent never runs next to a live arm B copy it could peek into.
+// Batches come in A/B pairs in ABBA order (AB BA AB BA ..., seeded random
+// start), and the batch size is capped so there are at least MIN_BATCH_PAIRS
+// pairs: drift over time (rate limits, model updates, a cold cache) then hits
+// both arms about equally instead of landing on one.
 import fs from 'node:fs';
 import path from 'node:path';
 import { fileURLToPath } from 'node:url';
 import { AGENTS } from './agents.js';
 import { copyFixture, fingerprint, makeTempRoot, removeDir, keepTempDir } from './fixture.js';
-import { installSkill, uninstallSkill, preflightContamination } from './skill.js';
+import { installSkill, uninstallSkill, preflightContamination, findNearCopies } from './skill.js';
 import { runGrader } from './graders.js';
 import { runProcess } from './proc.js';
-import { compareWithErrors, median, mean } from './stats.js';
+import { compareWithErrors, median, mean, MIN_BATCH_PAIRS } from './stats.js';
 
 export const FAKE_AGENT = fileURLToPath(new URL('./fake-agent.js', import.meta.url));
 
@@ -30,11 +32,25 @@ export function seededRandom(seed) {
   };
 }
 
+// Batch size actually used: the requested concurrency, capped so that each
+// arm is split into at least MIN_BATCH_PAIRS batches whenever it has that
+// many runs. (With one big batch per arm, arm and time would be the same
+// thing.) With fewer runs per arm, MIN_BATCH_PAIRS pairs can't be reached at
+// any concurrency and the result can't get a better/worse verdict anyway
+// (see compareWithErrors), so the requested concurrency is used as given.
+export function effectiveConcurrency(runsPerArm, concurrency = 1) {
+  const c = Math.max(1, concurrency);
+  if (runsPerArm < MIN_BATCH_PAIRS) return c;
+  return Math.max(1, Math.min(c, Math.floor(runsPerArm / MIN_BATCH_PAIRS)));
+}
+
 // Returns a flat list of jobs, each with a `batch` number. Jobs in the same
-// batch run at the same time and are always the same arm.
+// batch run at the same time and are always the same arm. Batches 2k and
+// 2k+1 hold the same task/rep jobs, one per arm; pair k runs A then B when
+// (k + start) is even, else B then A, i.e. ABBA counterbalancing.
 export function buildSchedule(tasks, n, seed, concurrency = 1) {
   const rand = seededRandom(seed);
-  const c = Math.max(1, concurrency);
+  const c = effectiveConcurrency(tasks.length * n, Math.max(1, concurrency));
   const perArm = { A: [], B: [] };
   for (let rep = 0; rep < n; rep++) {
     for (const task of tasks) {
@@ -46,8 +62,9 @@ export function buildSchedule(tasks, n, seed, concurrency = 1) {
   const cb = chunks(perArm.B);
   const jobs = [];
   let batch = 0;
+  const start = rand() < 0.5 ? 0 : 1;
   for (let i = 0; i < Math.max(ca.length, cb.length); i++) {
-    const order = rand() < 0.5 ? [ca[i], cb[i]] : [cb[i], ca[i]];
+    const order = (i + start) % 2 === 0 ? [ca[i], cb[i]] : [cb[i], ca[i]];
     for (const chunk of order) {
       if (!chunk) continue;
       for (const job of chunk) jobs.push({ ...job, batch });
@@ -80,6 +97,7 @@ function agentCommand({ agent, dryRun, agentBin }) {
 
 // Checks that would otherwise waste every run: missing agent CLI, or a
 // fixture that already contains the skill (arm A would not be skill-free).
+// Returns warnings for things that look wrong but aren't certain.
 export function preflight({ config, skill, agent, dryRun, agentBin, env = process.env }) {
   if (!dryRun) {
     if (agentBin) {
@@ -89,14 +107,52 @@ export function preflight({ config, skill, agent, dryRun, agentBin, env = proces
     }
   }
   const problems = [];
+  const warnings = [];
+  const home = env.HOME || undefined;
   for (const fixture of new Set(config.tasks.map((t) => t.fixture).filter(Boolean))) {
-    for (const p of preflightContamination(skill, fixture)) problems.push(`${path.relative(process.cwd(), fixture) || fixture}: ${p}`);
+    const label = path.relative(process.cwd(), fixture) || fixture;
+    for (const p of preflightContamination(skill, fixture, home)) problems.push(`${label}: ${p}`);
+    for (const w of findNearCopies(skill, fixture)) warnings.push(`${label}: ${w}`);
   }
   if (problems.length) {
     throw new PreflightError(
       `the fixture already contains the skill under test, so arm A would not be "without the skill":\n  ${problems.join('\n  ')}\n` +
         'Remove it from the fixture (or point the task at a copy without it) and run again. No agent runs were started.',
     );
+  }
+  return warnings;
+}
+
+// Is the agent CLI logged in? Asked once before any run, so a logged-out CLI
+// fails in seconds instead of erroring on every run. Uses the CLIs' own
+// status commands, which don't call the model:
+//   claude auth status: JSON with `loggedIn`, exit 0 if logged in, 1 if not
+//     https://code.claude.com/docs/en/cli-reference ("claude auth status")
+//   codex login status: "Not logged in" and exit 1 when there is no login
+//     https://github.com/openai/codex/blob/main/codex-rs/cli/src/login.rs (run_login_status)
+// Only a clear "not logged in" stops the run; anything else (older CLI
+// without the command, odd output, timeout) lets it go ahead. Skipped with
+// --agent-bin, which is also how wrappers and test stubs are plugged in.
+export async function checkLogin({ agent, dryRun, agentBin, env = process.env }) {
+  if (dryRun || agentBin) return;
+  const bin = AGENTS[agent].bin;
+  const args = agent === 'claude' ? ['auth', 'status'] : ['login', 'status'];
+  const r = await runProcess({ cmd: bin, args, env, timeoutMs: 20_000 });
+  if (r.spawnError || r.timedOut) return;
+  let loggedOut = false;
+  if (agent === 'claude') {
+    try {
+      loggedOut = JSON.parse(r.stdout).loggedIn === false;
+    } catch {
+      /* not JSON: older CLI, carry on */
+    }
+  } else {
+    // codex exec also accepts an API key from the environment without a stored login.
+    loggedOut = r.code !== 0 && /not logged in/i.test(r.stdout + r.stderr) && !env.CODEX_API_KEY && !env.OPENAI_API_KEY;
+  }
+  if (loggedOut) {
+    const fix = agent === 'claude' ? 'Run `claude auth login` (or set ANTHROPIC_API_KEY)' : 'Run `codex login` (or set CODEX_API_KEY)';
+    throw new PreflightError(`\`${bin}\` is not logged in (\`${bin} ${args.join(' ')}\` says so). ${fix}, then run again. No agent runs were started.`);
   }
 }
 
@@ -109,10 +165,12 @@ function fakeSkillMarker(skill) {
 }
 
 export async function runExperiment(opts) {
-  const { config, skill, agent, n, dryRun = false, agentBin = null, concurrency = 1, seed = 1, keepWorkdirs = false, onProgress = () => {}, env = process.env } = opts;
+  const { config, skill, agent, n, dryRun = false, agentBin = null, concurrency = 1, seed = 1, keepWorkdirs = false, onProgress = () => {}, onWarning = () => {}, env = process.env } = opts;
   const adapter = AGENTS[agent];
   if (!adapter) throw new PreflightError(`unknown agent "${agent}" (use claude or codex)`);
-  preflight({ config, skill, agent, dryRun, agentBin, env });
+  const preWarnings = preflight({ config, skill, agent, dryRun, agentBin, env });
+  await checkLogin({ agent, dryRun, agentBin, env });
+  for (const w of preWarnings) onWarning(w);
   const { cmd, pre } = agentCommand({ agent, dryRun, agentBin });
   const extraArgs = config.agentArgs[agent] || [];
 
@@ -120,7 +178,7 @@ export async function runExperiment(opts) {
   const before = new Map(fixtures.map((f) => [f, fingerprint(f)]));
   const jobs = buildSchedule(config.tasks, n, seed, concurrency);
   const runs = new Array(jobs.length);
-  const warnings = new Set();
+  const warnings = new Set(preWarnings);
   const kept = [];
   let done = 0;
 
@@ -150,7 +208,7 @@ export async function runExperiment(opts) {
     // by walking up from one run's folder to another's.
     const jobRoot = makeTempRoot();
     const workdir = path.join(jobRoot, 'work');
-    const record = { task: task.id, arm, rep: rep + 1, status: 'error', timedOut: false, exitCode: null, wallMs: null, tokens: null, costUsd: null, turns: null, graders: [], error: null };
+    const record = { task: task.id, arm, rep: rep + 1, batch: job.batch, status: 'error', timedOut: false, exitCode: null, wallMs: null, tokens: null, costUsd: null, turns: null, graders: [], error: null };
     try {
       if (task.fixture) {
         const { skipped } = copyFixture(task.fixture, workdir);
@@ -255,6 +313,7 @@ export async function runExperiment(opts) {
     skill: { path: skill.path, kind: skill.kind, names: skill.names },
     n,
     seed,
+    concurrency: { requested: concurrency, used: effectiveConcurrency(config.tasks.length * n, concurrency) },
     tasks: config.tasks.map((t) => ({ id: t.id, graders: t.graders.map((g) => g.type) })),
     keptWorkdirs: keepWorkdirs ? kept : null,
     fixture_changed: changed,
@@ -282,15 +341,24 @@ function armSummary(rs) {
   };
 }
 
+// How many A/B batch pairs the runs went in (from each run's `batch` number),
+// or null for records without batch numbers (older results files).
+export function batchPairs(runs) {
+  if (!runs.length || !runs.every((r) => Number.isInteger(r.batch))) return null;
+  const count = (arm) => new Set(runs.filter((r) => r.arm === arm).map((r) => r.batch)).size;
+  return Math.min(count('A'), count('B'));
+}
+
 export function summarize(runs, taskIds) {
   const A = armSummary(runs.filter((r) => r.arm === 'A'));
   const B = armSummary(runs.filter((r) => r.arm === 'B'));
-  const comparison = compareWithErrors(A, B);
+  const pairs = batchPairs(runs);
+  const comparison = compareWithErrors(A, B, { batchPairs: pairs });
   const tokensChange = A.tokensMedian && B.tokensMedian ? (B.tokensMedian - A.tokensMedian) / A.tokensMedian : null;
   const perTask = taskIds.map((id) => {
     const a = armSummary(runs.filter((r) => r.task === id && r.arm === 'A'));
     const b = armSummary(runs.filter((r) => r.task === id && r.arm === 'B'));
     return { task: id, A: a, B: b };
   });
-  return { A, B, comparison, tokensChange, perTask };
+  return { A, B, batchPairs: pairs, comparison, tokensChange, perTask };
 }

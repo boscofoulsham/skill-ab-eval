@@ -97,6 +97,11 @@ export function runsNeeded(pA, pB) {
 }
 
 export const MIN_RUNS_PER_ARM = 10;
+// Runs go in single-arm batches, in A/B pairs. With few pairs, arm and time
+// order are tangled (a rate limit or model change mid-run hits one arm), and
+// runs in a batch aren't independent, so Fisher's test overstates certainty.
+// Below this many pairs, a significant result is not called better/worse.
+export const MIN_BATCH_PAIRS = 10;
 export const ALPHA = 0.05;
 
 // p-values are sums of floats. A table whose exact p is 1/20 can come out as
@@ -164,7 +169,24 @@ export function compareArms({ passA, nA, passB, nB, unit = 'runs' }) {
 // verdict) count as failures, because a skill can cause them; that is the
 // conservative reading. The comparison that leaves errors out is computed too,
 // and "better"/"worse" is only claimed when both readings agree.
-export function compareWithErrors(A, B) {
+//
+// `batchPairs` (when known) is how many A/B batch pairs the runs went in; see
+// MIN_BATCH_PAIRS.
+export function compareWithErrors(A, B, { batchPairs = null } = {}) {
+  const out = compareWithErrorsOnly(A, B);
+  if ((out.verdict === 'better' || out.verdict === 'worse') && Number.isInteger(batchPairs) && batchPairs < MIN_BATCH_PAIRS) {
+    return {
+      ...out,
+      verdict: 'few-batches',
+      message:
+        `${out.message} But the runs went in only ${batchPairs} A/B batch pair(s) (want ${MIN_BATCH_PAIRS}+), so drift over time ` +
+        `(rate limits, a model change, caching) could explain it. Treat it as a hint: use more runs per arm.`,
+    };
+  }
+  return out;
+}
+
+function compareWithErrorsOnly(A, B) {
   const all = compareArms({ passA: A.passes, nA: A.runs, passB: B.passes, nB: B.runs, unit: 'runs' });
   const graded = compareArms({ passA: A.passes, nA: A.graded, passB: B.passes, nB: B.graded, unit: 'graded runs' });
   const errors = A.errors + B.errors;

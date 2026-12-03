@@ -50,9 +50,11 @@ export const claude = {
       tokens: claudeTokens(msg),
       stopReason: msg.subtype || null,
     };
-    // Infrastructure failures (auth, API errors) say nothing about the skill,
-    // so they are reported as errors and left out of the stats. Running out of
-    // turns or budget is the agent failing the task, so graders still decide.
+    // Infrastructure failures (auth, API errors) are reported as errors, not
+    // graded. Errors count as fails in the headline numbers (a skill can cause
+    // them too) and the comparison is repeated with them left out; see
+    // compareWithErrors in stats.js. Running out of turns or budget is the
+    // agent failing the task, so graders still decide.
     if (msg.subtype === 'error_during_execution') {
       out.error = (msg.errors || []).join('; ') || 'error_during_execution';
     } else if (msg.is_error && (msg.subtype === 'success' || !msg.subtype)) {

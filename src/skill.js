@@ -33,7 +33,7 @@ export const INSTRUCTION_FILES = {
 
 // Minimal frontmatter reader: we only need `name`.
 export function readSkillName(skillDir) {
-  const text = fs.readFileSync(path.join(skillDir, 'SKILL.md'), 'utf8').replace(/^﻿/, '');
+  const text = fs.readFileSync(path.join(skillDir, 'SKILL.md'), 'utf8').replace(/^\uFEFF/, '');
   const m = text.match(/^---\r?\n([\s\S]*?)\r?\n---/);
   if (m) {
     const line = m[1].split(/\r?\n/).find((l) => /^name\s*:/.test(l));
@@ -175,6 +175,52 @@ function normalize(text) {
   return String(text).replace(/^\uFEFF/, '').replace(/\s+/g, ' ').trim();
 }
 
+function readText(p) {
+  try {
+    return fs.readFileSync(p, 'utf8');
+  } catch {
+    return null;
+  }
+}
+
+// The body of a SKILL.md with its YAML frontmatter taken off.
+export function skillBody(text) {
+  return String(text).replace(/^\uFEFF/, '').replace(/^---\r?\n[\s\S]*?\r?\n---[^\n]*(\r?\n|$)/, '');
+}
+
+// Text used to spot a slightly edited copy of a skill: the whole SKILL.md
+// (description and body) without its `name:` line, lower-cased, whitespace
+// collapsed. The name is left out because a renamed copy is the case we want.
+function fuzzyText(text) {
+  return normalize(String(text).replace(/^\uFEFF/, '').replace(/^name\s*:.*$/m, '')).toLowerCase();
+}
+
+function shingles(text, k = 5) {
+  const set = new Set();
+  if (text.length < k) {
+    if (text) set.add(text);
+    return set;
+  }
+  for (let i = 0; i + k <= text.length; i++) set.add(text.slice(i, i + k));
+  return set;
+}
+
+// Jaccard similarity of character 5-gram shingles (0..1). One word changed in
+// a short skill still scores ~0.85; unrelated skills score well under 0.3.
+export function similarity(textA, textB) {
+  const a = shingles(fuzzyText(textA));
+  const b = shingles(fuzzyText(textB));
+  if (a.size === 0 || b.size === 0) return 0;
+  let both = 0;
+  for (const x of a) if (b.has(x)) both++;
+  return both / (a.size + b.size - both);
+}
+
+export const NEAR_COPY = 0.8;
+
+// A skill body shorter than this could turn up in a CLAUDE.md by chance.
+const MIN_BODY_MATCH = 20;
+
 const SKIP_DIRS = new Set(['node_modules', '.git']);
 
 function walkFiles(dir, visit, depth = 0) {
@@ -190,34 +236,156 @@ function walkFiles(dir, visit, depth = 0) {
     if (e.isDirectory()) {
       if (!SKIP_DIRS.has(e.name)) walkFiles(p, visit, depth + 1);
     } else if (e.isFile()) visit(p, e.name);
+    else if (e.isSymbolicLink()) {
+      // .claude/rules supports symlinked rule files; follow links to files only.
+      try {
+        if (fs.statSync(p).isFile()) visit(p, e.name);
+      } catch {
+        /* dangling */
+      }
+    }
   }
 }
 
 function skillFingerprints(skill) {
-  return skill.skills.map((s) => ({ name: s.name, hash: sha(fs.readFileSync(path.join(s.dir, 'SKILL.md'), 'utf8')) }));
+  return skill.skills.map((s) => {
+    const text = fs.readFileSync(path.join(s.dir, 'SKILL.md'), 'utf8');
+    return { name: s.name, hash: sha(text), text, body: normalize(skillBody(text)) };
+  });
 }
 
 const INSTRUCTION_NAMES = new Set(['CLAUDE.md', 'CLAUDE.local.md', 'AGENTS.md', 'AGENTS.override.md']);
+
+// Claude Code loads every .md under .claude/rules/ (recursively) as project
+// instructions; rules without `paths` frontmatter load at launch, the rest
+// when Claude touches matching files. https://code.claude.com/docs/en/memory
+// ("Organize rules with .claude/rules/"). We check all of them.
+function isRulesFile(relParts) {
+  if (!/\.md$/i.test(relParts[relParts.length - 1])) return false;
+  for (let i = 0; i + 1 < relParts.length - 1; i++) if (relParts[i] === '.claude' && relParts[i + 1] === 'rules') return true;
+  return false;
+}
+
+// `@path` imports in a CLAUDE.md (also expanded inside AGENTS.md and rules).
+// From https://code.claude.com/docs/en/memory ("Import additional files"):
+// relative paths resolve against the importing file, absolute and ~/ paths
+// are allowed, a backslash escapes a space, a quoted path isn't imported,
+// code spans and fenced code blocks are skipped, and imports nest up to four
+// hops.
+export const MAX_IMPORT_HOPS = 4;
+
+export function parseImports(text) {
+  const lines = String(text).replace(/^\uFEFF/, '').split(/\r?\n/);
+  const out = [];
+  let fence = null;
+  for (const line of lines) {
+    const f = line.match(/^\s{0,3}(`{3,}|~{3,})/);
+    if (f) {
+      if (!fence) fence = f[1][0];
+      else if (f[1][0] === fence) fence = null;
+      continue;
+    }
+    if (fence) continue;
+    const plain = line.replace(/(`+)[\s\S]*?\1/g, ' ');
+    const re = /(?:^|\s)@((?:\\ |[^\s"'`])+)/g;
+    let m;
+    while ((m = re.exec(plain))) out.push(m[1].replace(/\\ /g, ' '));
+  }
+  return out;
+}
+
+function resolveImport(spec, fromFile, home) {
+  const base = spec.startsWith('~/') ? path.join(home, spec.slice(2)) : path.isAbsolute(spec) ? spec : path.resolve(path.dirname(fromFile), spec);
+  // "see @docs/x.md." -- try without trailing punctuation too.
+  for (const cand of [base, base.replace(/[.,;:!?)\]]+$/, '')]) {
+    try {
+      if (fs.statSync(cand).isFile()) return fs.realpathSync(cand);
+    } catch {
+      /* not there */
+    }
+  }
+  return null;
+}
+
+// Every file the agent would read as instructions, starting from `seeds`
+// ({ path, why }) and following @imports up to MAX_IMPORT_HOPS deep.
+// `labelOf` turns a path into what we show the user.
+function withImports(seeds, home, labelOf) {
+  const out = [];
+  const seen = new Set();
+  const queue = seeds.map((s) => ({ ...s, hops: 0 }));
+  while (queue.length) {
+    const item = queue.shift();
+    let real;
+    try {
+      real = fs.realpathSync(item.path);
+    } catch {
+      continue;
+    }
+    if (seen.has(real)) continue;
+    seen.add(real);
+    const text = readText(real);
+    if (text === null) continue;
+    const label = labelOf(item.path);
+    out.push({ ...item, label, real, text });
+    if (item.hops >= MAX_IMPORT_HOPS) continue;
+    for (const spec of parseImports(text)) {
+      const target = resolveImport(spec, item.path, home);
+      if (target && !seen.has(target)) queue.push({ path: target, why: `imported by ${label}`, hops: item.hops + 1 });
+    }
+  }
+  return out;
+}
+
+// Instruction sources inside a fixture: CLAUDE.md / AGENTS.md files at any
+// depth, .claude/rules/**/*.md, and whatever those import.
+function fixtureInstructionSeeds(root) {
+  const seeds = [];
+  walkFiles(root, (p, name) => {
+    const parts = path.relative(root, p).split(path.sep);
+    if (INSTRUCTION_NAMES.has(name)) seeds.push({ path: p, why: null });
+    else if (isRulesFile(parts)) seeds.push({ path: p, why: 'a .claude/rules file' });
+  });
+  return seeds;
+}
+
+// The user's own instruction files, which load in BOTH arms.
+function userInstructionSeeds(agent, home) {
+  if (agent !== 'claude') {
+    return [path.join(home, '.codex', 'AGENTS.md'), path.join(home, '.codex', 'AGENTS.override.md')].filter((f) => fs.existsSync(f)).map((f) => ({ path: f, why: null }));
+  }
+  const seeds = [];
+  const top = path.join(home, '.claude', 'CLAUDE.md');
+  if (fs.existsSync(top)) seeds.push({ path: top, why: null });
+  // ~/.claude/rules/ applies to every project (same docs page, "User-level rules").
+  walkFiles(path.join(home, '.claude', 'rules'), (p) => {
+    if (/\.md$/i.test(p)) seeds.push({ path: p, why: 'a user rules file' });
+  });
+  return seeds;
+}
 
 // Before any agent run: make sure the fixture doesn't already contain what
 // we're testing. If it does, arm A isn't "without the skill" and the whole
 // comparison is meaningless, so refuse instead of spending tokens.
 // Returns a list of problems (empty = fine).
-export function preflightContamination(skill, fixtureDir) {
+export function preflightContamination(skill, fixtureDir, home = os.homedir()) {
   const problems = [];
   const root = fs.realpathSync(fixtureDir);
-  const rel = (p) => path.relative(root, p).split(path.sep).join('/');
+  const rel = (p) => {
+    const r = path.relative(root, p);
+    return (r.startsWith('..') || path.isAbsolute(r) ? p : r).split(path.sep).join('/');
+  };
+  const sources = withImports(fixtureInstructionSeeds(root), home, rel);
+  const where = (s) => (s.why ? ` (${s.why})` : '');
+
   if (skill.kind === 'instructions') {
     const body = normalize(fs.readFileSync(skill.path, 'utf8'));
     if (!body) return problems;
-    walkFiles(root, (p, name) => {
-      if (!INSTRUCTION_NAMES.has(name)) return;
-      if (fs.realpathSync(p) === fs.realpathSync(skill.path)) {
-        problems.push(`${rel(p)} is the instructions file under test`);
-      } else if (normalize(fs.readFileSync(p, 'utf8')).includes(body)) {
-        problems.push(`${rel(p)} already contains the instructions under test`);
-      }
-    });
+    const self = fs.realpathSync(skill.path);
+    for (const s of sources) {
+      if (s.real === self) problems.push(`${s.label} is the instructions file under test${where(s)}`);
+      else if (normalize(s.text).includes(body)) problems.push(`${s.label} already contains the instructions under test${where(s)}`);
+    }
     return problems;
   }
   const want = skillFingerprints(skill);
@@ -236,21 +404,56 @@ export function preflightContamination(skill, fixtureDir) {
       else if (hash === w.hash) problems.push(`${rel(p)} has the same content as skill "${w.name}"`);
     }
   });
+  // The skill's instructions pasted into an always-loaded file: arm A has
+  // them too, just not as a skill.
+  for (const s of sources) {
+    const text = normalize(s.text);
+    for (const w of want) {
+      if (w.body.length >= MIN_BODY_MATCH && text.includes(w.body)) problems.push(`${s.label} already contains the body of skill "${w.name}"${where(s)}`);
+    }
+  }
   return problems;
 }
 
-// Skills installed for the user (outside the project) load in BOTH arms,
-// which would make arm A not skill-free. Find copies by frontmatter name or
-// content so we can warn.
+// Warnings (not refusals) for SKILL.md files in the fixture that look like a
+// slightly edited copy of the skill under test under another name. Similarity
+// is a heuristic, so this warns instead of stopping the run.
+export function findNearCopies(skill, fixtureDir) {
+  if (skill.kind === 'instructions') return [];
+  const warnings = [];
+  const root = fs.realpathSync(fixtureDir);
+  const want = skillFingerprints(skill);
+  walkFiles(root, (p, name) => {
+    if (name !== 'SKILL.md') return;
+    const text = readText(p);
+    if (text === null) return;
+    for (const w of want) {
+      if (sha(text) === w.hash) continue; // exact copies are refused by preflightContamination
+      const sim = similarity(text, w.text);
+      if (sim >= NEAR_COPY) {
+        const r = path.relative(root, p).split(path.sep).join('/');
+        warnings.push(`${r} looks like a slightly edited copy of skill "${w.name}" (${Math.round(sim * 100)}% similar). If it is, arm A would not be skill-free; remove it from the fixture.`);
+      }
+    }
+  });
+  return warnings;
+}
+
+// Skills and instructions installed for the user (outside the project) load
+// in BOTH arms, which would make arm A not skill-free. Find copies by name,
+// content, near-identical content, or the text inside the user's own
+// instruction files (CLAUDE.md, rules, their imports), so we can warn.
 export function findGlobalCopies(skill, agent, home = os.homedir()) {
+  const hits = [];
+  const sources = withImports(userInstructionSeeds(agent, home), home, (p) => p);
   if (skill.kind === 'instructions') {
-    const files = agent === 'claude' ? [path.join(home, '.claude', 'CLAUDE.md')] : [path.join(home, '.codex', 'AGENTS.md'), path.join(home, '.codex', 'AGENTS.override.md')];
     const body = normalize(fs.readFileSync(skill.path, 'utf8'));
-    return files.filter((f) => body && fs.existsSync(f) && normalize(fs.readFileSync(f, 'utf8')).includes(body));
+    if (!body) return hits;
+    for (const s of sources) if (normalize(s.text).includes(body)) hits.push(s.path);
+    return hits;
   }
   const dirs = agent === 'claude' ? [path.join(home, '.claude', 'skills')] : [path.join(home, '.agents', 'skills'), path.join(home, '.codex', 'skills')];
   const want = skillFingerprints(skill);
-  const hits = [];
   for (const d of dirs) {
     let entries = [];
     try {
@@ -268,9 +471,14 @@ export function findGlobalCopies(skill, agent, home = os.homedir()) {
       } catch {
         continue;
       }
-      const hash = sha(fs.readFileSync(file, 'utf8'));
-      if (want.some((w) => w.name === name || w.name === e.name || w.hash === hash)) hits.push(dir);
+      const text = fs.readFileSync(file, 'utf8');
+      const hash = sha(text);
+      if (want.some((w) => w.name === name || w.name === e.name || w.hash === hash || similarity(text, w.text) >= NEAR_COPY)) hits.push(dir);
     }
+  }
+  for (const s of sources) {
+    const text = normalize(s.text);
+    if (want.some((w) => w.body.length >= MIN_BODY_MATCH && text.includes(w.body))) hits.push(s.path);
   }
   return hits;
 }

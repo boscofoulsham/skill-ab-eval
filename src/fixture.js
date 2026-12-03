@@ -75,6 +75,7 @@ export function fingerprint(dir) {
 // Every temp folder skill-ab makes is tracked, so an interrupted run (Ctrl+C)
 // can still remove them.
 const liveTempDirs = new Set();
+const keptDirs = [];
 
 export function makeTempRoot(prefix = 'skill-ab-') {
   const dir = fs.mkdtempSync(path.join(fs.realpathSync(os.tmpdir()), prefix));
@@ -84,7 +85,31 @@ export function makeTempRoot(prefix = 'skill-ab-') {
 
 // Stop tracking a temp folder that is being kept on purpose (--keep-workdirs).
 export function keepTempDir(dir) {
-  liveTempDirs.delete(dir);
+  if (liveTempDirs.delete(dir)) keptDirs.push(dir);
+}
+
+export function keptTempDirs() {
+  return [...keptDirs];
+}
+
+// On an interrupted --keep-workdirs run: keep every run folder still in use
+// (judge folders hold nothing worth keeping, so remove those). Returns the
+// folders kept.
+export function keepLiveTempDirs() {
+  const kept = [];
+  for (const dir of [...liveTempDirs]) {
+    if (path.basename(dir).startsWith('skill-ab-judge-')) {
+      try {
+        removeDir(dir);
+      } catch {
+        /* best effort */
+      }
+    } else {
+      keepTempDir(dir);
+      kept.push(dir);
+    }
+  }
+  return kept;
 }
 
 export function removeDir(dir) {
