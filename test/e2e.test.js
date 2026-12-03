@@ -28,17 +28,17 @@ test('init then run --dry-run: table, results.json, report.md, badge', () => {
   assert.match(r.stdout, /DRY RUN/);
   assert.match(r.stdout, /pass rate \[95% CI\]/);
   assert.match(r.stdout, /Verdict: /);
-  assert.match(r.stdout, /Badge:\s+!\[skill-ab \(dry run\)/);
+  assert.match(r.stdout, /Badge:\s+!\[skill-ab-eval \(dry run\)/);
   const results = JSON.parse(fs.readFileSync(path.join(d, 'out', 'results.json'), 'utf8'));
   assert.equal(results.runs.length, 24);
   assert.equal(results.dry_run, true);
-  assert.ok(results.badge.url.startsWith('https://img.shields.io/badge/skill--ab%20%28dry%20run%29-'));
+  assert.ok(results.badge.url.startsWith('https://img.shields.io/badge/skill--ab--eval%20%28dry%20run%29-'));
   assert.ok(results.runs.every((x) => x.status !== 'error'), JSON.stringify(results.runs.filter((x) => x.status === 'error')[0]));
   // The example tasks' dry_run.solve commands really make graders pass.
   for (const id of ['fix-bug', 'changelog', 'answer']) {
     assert.ok(results.runs.some((x) => x.task === id && x.status === 'pass'), `${id} never passed`);
   }
-  assert.match(fs.readFileSync(path.join(d, 'out', 'report.md'), 'utf8'), /# skill-ab report/);
+  assert.match(fs.readFileSync(path.join(d, 'out', 'report.md'), 'utf8'), /# skill-ab-eval report/);
   assert.match(fs.readFileSync(path.join(d, 'out', 'badge.md'), 'utf8'), /img\.shields\.io/);
   assert.equal(fingerprint(path.join(d, 'skill-ab-fixtures')), before);
 
@@ -112,6 +112,6 @@ test('init refuses to overwrite, --help and --version work', () => {
   const r = cli(d, ['init']);
   assert.equal(r.status, 1);
   assert.match(r.stderr, /Not overwriting/);
-  assert.match(cli(d, ['--help']).stdout, /skill-ab run --skill/);
+  assert.match(cli(d, ['--help']).stdout, /skill-ab-eval run --skill/);
   assert.equal(cli(d, ['--version']).stdout.trim(), '0.1.0');
 });

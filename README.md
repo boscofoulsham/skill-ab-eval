@@ -1,18 +1,18 @@
-# skill-ab
+# skill-ab-eval
 
 Does this agent skill actually help? Run the same tasks with and without it in Claude Code or Codex, score the results, and get a comparison with honest stats and a README badge.
 
-Agent skills (`SKILL.md` folders) and instruction files (`CLAUDE.md`, `AGENTS.md`) are easy to publish and hard to check. Over 360 GitHub repos tagged `agent-skills` have 1,000+ stars ([GitHub search](https://github.com/search?q=topic%3Aagent-skills+stars%3A%3E%3D1000&type=repositories), 1 Dec 2026), and most give you no way to see whether the skill changes anything. "How do I eval this?" keeps coming up: in [Ask HN: How are people doing AI evals these days?](https://news.ycombinator.com/item?id=47319587) people describe outputs that are "hard to measure", and in the thread on [exploiting agent benchmarks](https://news.ycombinator.com/item?id=47733217) the advice is to have "your own benchmark for your own application". skill-ab is a small version of that for one question: with or without this skill?
+Agent skills (`SKILL.md` folders) and instruction files (`CLAUDE.md`, `AGENTS.md`) are easy to publish and hard to check. Over 360 GitHub repos tagged `agent-skills` have 1,000+ stars ([GitHub search](https://github.com/search?q=topic%3Aagent-skills+stars%3A%3E%3D1000&type=repositories), 1 Dec 2026), and most give you no way to see whether the skill changes anything. "How do I eval this?" keeps coming up: in [Ask HN: How are people doing AI evals these days?](https://news.ycombinator.com/item?id=47319587) people describe outputs that are "hard to measure", and in the thread on [exploiting agent benchmarks](https://news.ycombinator.com/item?id=47733217) the advice is to have "your own benchmark for your own application". skill-ab-eval is a small version of that for one question: with or without this skill?
 
 <!-- demo.gif: record with vhs demo.tape -->
 
 ```text
-$ npx skill-ab run --skill ./my-skill --dry-run --n 10
+$ npx skill-ab-eval run --skill ./my-skill --dry-run --n 10
 DRY RUN (fake agent). 60 agent runs: 3 task(s) x 10 x 2 arms, agent claude, skill careful-coder, seed 63649505 (pass --seed 63649505 to repeat this run order)
 
 DRY RUN: fake agent, simulated numbers. Nothing here says anything about your skill.
 
-skill-ab  agent: claude  skill: careful-coder (skill)  tasks: 3  runs per task per arm: 10  seed: 63649505
+skill-ab-eval  agent: claude  skill: careful-coder (skill)  tasks: 3  runs per task per arm: 10  seed: 63649505
 
                           A: without skill              B: with skill
 pass rate [95% CI]        12/30  40% [25%-58%]          23/30  77% [59%-88%]
@@ -27,10 +27,10 @@ per task (pass/runs)      A                             B
   answer                  6/10                          7/10
 
 Verdict: With the skill the pass rate is higher by 37 points (95% CI +12 to +56 points), Fisher exact p=0.008.
-Tokens: -29% median per run with the skill (descriptive only, not tested for significance).
+Tokens: -29% median tokens per run with the skill, over every run that reported tokens (errored runs included). Descriptive only, not tested for significance.
 
-Badge:  ![skill-ab (dry run): +37 pts pass rate, -29% tokens, n=30/arm](https://img.shields.io/badge/skill--ab%20%28dry%20run%29-%2B37%20pts%20pass%20rate%2C%20--29%25%20tokens%2C%20n%3D30%2Farm-brightgreen)
-Wrote:  skill-ab-results/20261201-173131/{results.json,report.md,badge.md}
+Badge:  ![skill-ab-eval (dry run): +37 pts pass rate, -29% tokens, n=30/arm](https://img.shields.io/badge/skill--ab--eval%20%28dry%20run%29-%2B37%20pts%20pass%20rate%2C%20--29%25%20tokens%2C%20n%3D30%2Farm-brightgreen)
+Wrote:  skill-ab-results/20261203-103829/{results.json,report.md,badge.md}
 ```
 
 That output is from `--dry-run`, which uses a built-in fake agent. The numbers are simulated: the fake agent is set to pass more often with the skill. The seed is random each time and printed, so `--seed 63649505` gives this exact run again; other seeds give other numbers, and some of them land on "No clear difference" with a grey badge. A real run looks the same with real numbers.
@@ -41,24 +41,26 @@ Needs Node 22+. For real runs you also need [Claude Code](https://code.claude.co
 
 ```sh
 mkdir skill-test && cd skill-test
-npx skill-ab init                  # writes skill-ab.yml + a small example fixture
+npx skill-ab-eval init                  # writes skill-ab.yml + a small example fixture
 
 # any skill folder with a SKILL.md works; here's a toy one
 mkdir my-skill && printf -- '---\nname: careful-coder\ndescription: Read the tests first.\n---\nRead the tests before changing code.\n' > my-skill/SKILL.md
 
-npx skill-ab run --skill ./my-skill --dry-run          # no tokens spent
-npx skill-ab run --skill ./my-skill --agent claude --n 5   # real runs, costs tokens
+npx skill-ab-eval run --skill ./my-skill --dry-run          # no tokens spent
+npx skill-ab-eval run --skill ./my-skill --agent claude --n 5   # real runs, costs tokens
 ```
+
+Installed globally (`npm i -g skill-ab-eval`), the command is also available as `skill-ab`.
 
 `--skill` takes a skill folder (has `SKILL.md`), a folder of skill folders, or a `CLAUDE.md` / `AGENTS.md` file. Then edit `skill-ab.yml` so the tasks are ones your skill is meant to help with.
 
 ## How it works
 
-1. Before anything runs, skill-ab checks that the agent CLI is installed and logged in (`claude auth status` / `codex login status`, which don't call the model), and that no fixture already contains the skill under test. It looks for the same skill name or `SKILL.md` content, and for the instructions text (or a skill's `SKILL.md` body) in anything Claude Code or Codex loads as instructions: `CLAUDE.md`, `CLAUDE.local.md`, `AGENTS.md`, `AGENTS.override.md` at any depth, `.claude/rules/**/*.md`, and files pulled in by `@path` imports (followed up to four hops, as [Claude Code does](https://code.claude.com/docs/en/memory)). If it finds one, arm A wouldn't be "without the skill", so it stops and says which file. A `SKILL.md` under another name that is 80%+ similar to the skill (an older, slightly edited copy) gets a warning instead, because similarity is a guess.
-2. For each task and each repetition, it copies the task's fixture into a fresh temp folder of its own. Arm A gets the copy as-is. Arm B gets the same copy with the skill installed where the agent looks for it: `.claude/skills/<name>/` for Claude Code, `.agents/skills/<name>/` for Codex, or the instructions file as `CLAUDE.md` / `AGENTS.md` (added to the end if the fixture already has one).
-3. It runs the agent headless in that folder: `claude -p "<prompt>" --output-format json --permission-mode acceptEdits --no-session-persistence`, or `codex exec --json --sandbox workspace-write --skip-git-repo-check --ephemeral "<prompt>"`. Runs go in batches (`--concurrency`, default 1) where every batch is a single arm, so an arm A agent never runs next to a live arm B copy. Batches come in A/B pairs in ABBA order (AB, BA, AB, ...; which comes first is picked by the seed), so drift over time (rate limits, a model change, a cold cache) hits both arms about equally. When each arm has 10+ runs, the batch size is capped so there are at least 10 pairs, and skill-ab says when it lowers `--concurrency`.
-4. The skill is taken out of arm B's copy again, then graders score the result, so graders see the same files in both arms. A run passes only if all of its graders pass.
-5. Tokens and cost come from the agent's JSON output (Claude Code reports cost; Codex reports tokens only). Wall time is measured by skill-ab.
+1. Before anything runs, skill-ab-eval checks that the agent CLI is installed and logged in (`claude auth status` / `codex login status`, which don't call the model), and that no fixture already contains the skill under test. It looks for the same skill name or `SKILL.md` content, and for the instructions text (or a skill's `SKILL.md` body) in anything Claude Code or Codex loads as instructions: `CLAUDE.md`, `CLAUDE.local.md`, `AGENTS.md`, `AGENTS.override.md` at any depth, `.claude/rules/**/*.md` (symlinked folders included), and files pulled in by `@path` imports (followed up to four hops, as [Claude Code does](https://code.claude.com/docs/en/memory)). Legacy command files (`.claude/commands/**/*.md`) count as skills, because [Claude Code loads them as skills](https://code.claude.com/docs/en/skills) and can invoke them on its own: a command with the skill's name (`a/b.md` is `/a:b`) or its body is caught, and so is a `SKILL.md` with the skill's body under another name. If it finds one, arm A wouldn't be "without the skill", so it stops and says which file. A `SKILL.md` or command under another name that is 80%+ similar to the skill (an older, slightly edited copy) gets a warning instead, because similarity is a guess.
+2. For each task and each repetition, it copies the task's fixture into a fresh temp folder of its own. Arm A gets the copy as-is. Arm B gets the same copy with the skill installed where the agent looks for it: `.claude/skills/<name>/` for Claude Code, `.agents/skills/<name>/` for Codex, or the instructions file as `CLAUDE.md` / `AGENTS.md` (added to the end if the fixture already has one; for Codex, added to `AGENTS.override.md` if the fixture has one, since [Codex reads that instead](https://learn.chatgpt.com/docs/agent-configuration/agents-md.md)). If the fixture is a git worktree or submodule checkout (its `.git` is a file pointing to a repo elsewhere), each copy gets a standalone repo with the same branches, HEAD, staged changes and config, so a run's `git commit` can't move your real branches and arm A can't see arm B's commits.
+3. It runs the agent headless in that folder: `claude -p "<prompt>" --output-format json --permission-mode acceptEdits --no-session-persistence`, or `codex exec --json --sandbox workspace-write --skip-git-repo-check --ephemeral "<prompt>"`. Runs go in batches (`--concurrency`, default 1) where every batch is a single arm, so an arm A agent never runs next to a live arm B copy. Batches come in A/B pairs in ABBA order (AB, BA, AB, ...; which comes first is picked by the seed), so drift over time (rate limits, a model change, a cold cache) hits both arms about equally. When each arm has 10+ runs, the batch size is capped so there are at least 10 pairs, and skill-ab-eval says when it lowers `--concurrency`.
+4. The skill is taken out of arm B's copy again, then graders score the result, so graders see the same files in both arms. For an instructions file, only the block skill-ab-eval added is taken out; the agent's own edits to that file stay, as they would in arm A. A run passes only if all of its graders pass.
+5. Tokens and cost come from the agent's JSON output (Claude Code reports cost; Codex reports tokens only). Wall time is measured by skill-ab-eval. All three are taken over every run that reported them, errored runs included (an error after 500k tokens still cost 500k tokens).
 6. The original fixture is fingerprinted before and after. If it changed, the results are saved but marked invalid and the command exits 1. Temp copies are deleted at the end, and on Ctrl+C, SIGTERM or SIGHUP (terminal closed, SSH dropped), which also kill the running agents. With `--keep-workdirs` they're kept and every kept folder's path is printed.
 
 ### Tasks (`skill-ab.yml`)
@@ -96,7 +98,7 @@ The LLM judge runs in its own empty temp folder, with no tools for Claude and a 
 - When there are errors, the comparison is also done with errored runs left out. "Better" or "worse" is only claimed when both readings agree; otherwise it says the result is inconclusive because of errors.
 - If the result isn't significant and the smaller arm has fewer than 10 runs, the verdict is "too small to tell". With 10+ runs per arm, if both arms pass (or fail) everything, it says the tasks can't show a difference.
 - When nothing is significant, it prints roughly how many runs per arm you'd need to detect the observed change.
-- Token change is the change in median tokens per run. It's descriptive and not tested.
+- Token change is the change in median tokens per run, over every run that reported tokens (errored runs included). It's descriptive and not tested. It goes on the badge only when every run in both arms reported tokens; timeouts and crashes report none, and then the table shows how many runs the median covers (e.g. "13,510 (19/20 runs)").
 - A timeout isn't an error: graders still look at what the agent left behind, which usually means a fail.
 - With fewer than 10 A/B batch pairs (with the batch-size cap, that only happens when an arm has fewer than 10 runs), a significant result is not called better or worse: with few batches the arm is tangled up with time order, and runs in one batch aren't independent. The verdict says so and the badge stays grey.
 
@@ -104,7 +106,7 @@ The badge is green only for a significant improvement, red for a significant dro
 
 ### Outputs
 
-Every run writes `results.json` (every run with grader details), `report.md` and `badge.md` (Markdown and the shields.io URL) to `skill-ab-results/<timestamp>/`. `--out <dir>` picks the folder and refuses a non-empty one unless you pass `--force`. `npx skill-ab report results.json` prints the table again. It recomputes everything from the run records, and warns and exits 1 if the stored summary doesn't match them (for example, if the file was edited).
+Every run writes `results.json` (every run with grader details), `report.md` and `badge.md` (Markdown and the shields.io URL) to `skill-ab-results/<timestamp>/`. `--out <dir>` picks the folder and refuses a non-empty one unless you pass `--force`. `npx skill-ab-eval report results.json` prints the table again. It recomputes everything from the run records, and warns and exits 1 if the stored summary doesn't match them (for example, if the file was edited).
 
 ## How this differs from other skill eval tools
 
@@ -116,14 +118,14 @@ I read the READMEs of three of the bigger ones (1 Dec 2026):
 
 I haven't looked closely at [benchflow-ai/skillsbench](https://github.com/benchflow-ai/skillsbench) or [darkrishabh/agent-skills-eval](https://github.com/darkrishabh/agent-skills-eval).
 
-What skill-ab does differently: the A/B comparison is the whole tool and runs from one `npx` command against the Claude Code and Codex CLIs you already have; the stats say "too small to tell" when they should; and it gives you a badge that can't turn grey results green. What it doesn't have that those do: Docker sandboxing, static checks of `SKILL.md`, transcript or tool-call graders, other agents, a UI.
+What skill-ab-eval does differently: the A/B comparison is the whole tool and runs from one `npx` command against the Claude Code and Codex CLIs you already have; the stats say "too small to tell" when they should; and it gives you a badge that can't turn grey results green. What it doesn't have that those do: Docker sandboxing, static checks of `SKILL.md`, transcript or tool-call graders, other agents, a UI.
 
 ## Limits
 
-- **The README numbers come from `--dry-run`.** For Claude Code, the exact flags skill-ab passes were run against Claude Code 2.1.333 (it accepts them), and the output parser was checked against a real `claude -p --output-format json` result (from a logged-out run, saved in `test/fixtures/`) and the [SDK result type docs](https://code.claude.com/docs/en/agent-sdk/typescript). A full logged-in run with real token spend wasn't done while building this.
-- **Codex support is built from the docs only.** The `codex exec --json` event format follows [the non-interactive docs](https://learn.chatgpt.com/docs/non-interactive-mode) and its sample output; it hasn't been run against a live Codex. The [skills docs](https://learn.chatgpt.com/docs/build-skills) list `.agents/skills` but don't say whether `codex exec` loads them. Codex doesn't report cost, and skill-ab counts tokens as `input_tokens + output_tokens` (assuming cached tokens are part of input, as in OpenAI's usage format).
-- **Arm A is not a blank agent.** Your user-level setup loads in both arms: `~/.claude/CLAUDE.md`, `~/.claude/skills`, plugins, skills synced from claude.ai, `~/.codex/AGENTS.md`. That's fair for an A/B, but if the skill under test is also installed for your user, arm A has it too. skill-ab warns when it finds the same skill (by name, content, or 80%+ similar content) in `~/.claude/skills`, `~/.agents/skills` or `~/.codex/skills`, or the instructions text or skill body in `~/.claude/CLAUDE.md`, `~/.claude/rules/**/*.md`, their `@path` imports, or `~/.codex/AGENTS.md`. It doesn't check plugins, claude.ai-synced skills, managed (organization) settings, or `--add-dir` folders.
-- **Contamination checks are text matches.** Instructions count as present when their whole text (whitespace aside) appears in a loaded file; a paraphrase isn't caught. Near-copy detection compares 5-character shingles (Jaccard, 0.8 cut-off), only between `SKILL.md` files, and only warns. Path-scoped rules and `@` imports of files outside the project may not load in every session; skill-ab checks them anyway, so it can refuse a fixture Claude would have run clean.
+- **The README numbers come from `--dry-run`.** For Claude Code, the exact flags skill-ab-eval passes were run against Claude Code 2.1.333 (it accepts them), and the output parser was checked against a real `claude -p --output-format json` result (from a logged-out run, saved in `test/fixtures/`) and the [SDK result type docs](https://code.claude.com/docs/en/agent-sdk/typescript). A full logged-in run with real token spend wasn't done while building this.
+- **Codex support is built from the docs only.** The `codex exec --json` event format follows [the non-interactive docs](https://learn.chatgpt.com/docs/non-interactive-mode) and its sample output; it hasn't been run against a live Codex. The [skills docs](https://learn.chatgpt.com/docs/build-skills) list `.agents/skills` but don't say whether `codex exec` loads them. Codex doesn't report cost, and skill-ab-eval counts tokens as `input_tokens + output_tokens` (assuming cached tokens are part of input, as in OpenAI's usage format).
+- **Arm A is not a blank agent.** Your user-level setup loads in both arms: `~/.claude/CLAUDE.md`, `~/.claude/skills`, plugins, skills synced from claude.ai, `~/.codex/AGENTS.md`. That's fair for an A/B, but if the skill under test is also installed for your user, arm A has it too. skill-ab-eval warns when it finds the same skill (by name, content, or 80%+ similar content) in `~/.claude/skills`, `~/.agents/skills` or `~/.codex/skills`, or the instructions text or skill body in `~/.claude/CLAUDE.md`, `~/.claude/rules/**/*.md`, their `@path` imports, or `~/.codex/AGENTS.md`, and commands in `~/.claude/commands`. If `CLAUDE_CONFIG_DIR` or `CODEX_HOME` is set, it checks that folder too. It doesn't check plugins, claude.ai-synced skills, managed (organization) settings, or `--add-dir` folders.
+- **Contamination checks are text matches.** Instructions count as present when their whole text (whitespace aside) appears in a loaded file; a paraphrase isn't caught. A skill's body counts as present when it appears whole in a `SKILL.md`, a command file or an instructions file (bodies under 20 characters are only matched by name or exact file). Near-copy detection compares 5-character shingles (Jaccard, 0.8 cut-off), only against `SKILL.md` and command files, and only warns. Path-scoped rules and `@` imports of files outside the project may not load in every session; skill-ab-eval checks them anyway, so it can refuse a fixture Claude would have run clean.
 - **The login check** runs only for the `claude`/`codex` found on PATH; with `--agent-bin` (wrappers, stubs) it's skipped and a logged-out CLI shows up as errored runs instead. The Codex check follows [`codex login status` in the Codex source](https://github.com/openai/codex/blob/main/codex-rs/cli/src/login.rs) and hasn't been run against a live Codex; it lets the run go ahead if `CODEX_API_KEY` or `OPENAI_API_KEY` is set.
 - **Not a sandbox.** Each run works in a temp copy, but the agent runs as you. Claude gets `acceptEdits` by default, so shell commands are denied unless you allow them in `agent_args`. Codex uses its `workspace-write` sandbox. If you allow more, the agent can do more.
 - **Stats have limits too.** Results describe these tasks with this agent and model, nothing wider. Runs are pooled across tasks (fine for the balanced design here, conservative if tasks differ a lot in difficulty). Runs aren't perfectly independent (prompt caching, rate limits, model updates). LLM judges add their own noise. Token changes aren't tested for significance.
@@ -131,6 +133,9 @@ What skill-ab does differently: the A/B comparison is the whole tool and runs fr
 - Batches wait for their slowest run, and the batch size is capped to keep 10+ A/B pairs, so `--concurrency` speeds things up less than you might expect. Below 10 runs per arm the cap is off (10 pairs can't be reached and the result can't get a coloured badge anyway).
 - Only the last 20 MB of an agent's output is kept; the result is at the end, so that's normally enough.
 - Fixture and skill symlinks that point outside their folder are skipped, with a warning.
+- **Git worktree and submodule fixtures** need `git` on PATH: each copy is made with `git clone --mirror` plus the original HEAD, index, config and `info/exclude`. Reflogs (and with them older stash entries), per-worktree config (`config.worktree`) and hooks aren't copied. If the copy can't be made, skill-ab-eval refuses before any run and says to use a plain clone. A plain `.git` folder in the fixture is copied as it is.
+- **Instructions edited by the agent.** If the agent edits inside the block skill-ab-eval added to `CLAUDE.md` / `AGENTS.md`, the two can't be separated, so the file is reset to the fixture's version before grading (that run's other edits to it are lost) and a warning says so.
+- **Codex instruction size.** Codex stops reading project instructions after 32 KiB (`project_doc_max_bytes`). skill-ab-eval warns when the file arm B gets is bigger than that, but doesn't count other `AGENTS.md` files Codex may also load.
 - Task prompts can't start with `-` (the agent CLIs would read it as a flag).
 - Tested on Linux and macOS. Windows is untested (graders run through the system shell, and timeouts kill a POSIX process group).
 

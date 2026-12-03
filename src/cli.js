@@ -13,12 +13,12 @@ import { killAllChildren } from './proc.js';
 
 export const VERSION = JSON.parse(fs.readFileSync(new URL('../package.json', import.meta.url), 'utf8')).version;
 
-const HELP = `skill-ab ${VERSION}: does this agent skill actually help?
+const HELP = `skill-ab-eval ${VERSION}: does this agent skill actually help?
 
 Usage:
-  skill-ab init [--force]
-  skill-ab run --skill <path> [options]
-  skill-ab report <results.json>
+  skill-ab-eval init [--force]
+  skill-ab-eval run --skill <path> [options]
+  skill-ab-eval report <results.json>
 
 run options:
   --skill <path>       skill folder (has SKILL.md), folder of skills, or CLAUDE.md / AGENTS.md
@@ -184,7 +184,7 @@ async function cmdRun(argv) {
     }
   }
   if (results.fixture_changed.length) {
-    err(`skill-ab: fixture changed during the run, so these results are not valid: ${results.fixture_changed.join(', ')}. Results were saved for inspection.`);
+    err(`skill-ab-eval: fixture changed during the run, so these results are not valid: ${results.fixture_changed.join(', ')}. Results were saved for inspection.`);
     return 1;
   }
   const s = results.summary;
@@ -201,7 +201,7 @@ function cmdInit(argv) {
   for (const f of res.written) out(`created ${f}`);
   out('');
   out('Next: point --skill at your skill and try it without spending tokens:');
-  out('  npx skill-ab run --skill ./path/to/my-skill --dry-run');
+  out('  npx skill-ab-eval run --skill ./path/to/my-skill --dry-run');
   return 0;
 }
 
@@ -213,10 +213,10 @@ export function loadResults(file) {
   try {
     results = JSON.parse(fs.readFileSync(file, 'utf8'));
   } catch (e) {
-    throw new ConfigError(`${file} is not a readable skill-ab results.json (${e.code === 'ENOENT' ? 'file not found' : 'invalid JSON'})`);
+    throw new ConfigError(`${file} is not a readable skill-ab-eval results.json (${e.code === 'ENOENT' ? 'file not found' : 'invalid JSON'})`);
   }
   const bad = (why) => {
-    throw new ConfigError(`${file} is not a skill-ab results.json: ${why}`);
+    throw new ConfigError(`${file} is not a skill-ab-eval results.json: ${why}`);
   };
   if (!results || typeof results !== 'object' || Array.isArray(results)) bad('expected a JSON object');
   if (!Array.isArray(results.runs) || results.runs.length === 0) bad('no runs');
@@ -242,7 +242,7 @@ export function loadResults(file) {
 
 function cmdReport(argv) {
   const { positionals } = parseArgs({ args: argv, allowPositionals: true, options: {}, strict: true });
-  if (positionals.length !== 1) throw new ConfigError('usage: skill-ab report <results.json>');
+  if (positionals.length !== 1) throw new ConfigError('usage: skill-ab-eval report <results.json>');
   const { results, mismatch } = loadResults(positionals[0]);
   if (mismatch) err(`Warning: the summary stored in ${positionals[0]} does not match its run records (was it edited?). Showing numbers recomputed from the runs.`);
   out(terminalReport(results));
@@ -269,7 +269,7 @@ export async function main(argv) {
     return 1;
   } catch (e) {
     // Config, argument and skill-path problems all end up here with a plain message.
-    err(`skill-ab: ${e.message}`);
+    err(`skill-ab-eval: ${e.message}`);
     return 1;
   }
 }

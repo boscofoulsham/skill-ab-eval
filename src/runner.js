@@ -324,7 +324,7 @@ export async function runExperiment(opts) {
   const changed = fixtures.filter((f) => fingerprint(f) !== before.get(f));
 
   return {
-    tool: 'skill-ab',
+    tool: 'skill-ab-eval',
     created_at: new Date().toISOString(),
     dry_run: dryRun,
     agent,

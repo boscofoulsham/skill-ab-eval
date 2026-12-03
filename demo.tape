@@ -11,9 +11,9 @@ Type "cd $(mktemp -d) && mkdir -p my-skill && printf -- '---\nname: careful-code
 Enter
 Show
 
-Type "npx skill-ab init"
+Type "npx skill-ab-eval init"
 Enter
 Sleep 3s
-Type "npx skill-ab run --skill ./my-skill --dry-run --n 10"
+Type "npx skill-ab-eval run --skill ./my-skill --dry-run --n 10"
 Enter
 Sleep 8s

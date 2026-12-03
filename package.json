@@ -1,9 +1,10 @@
 {
-  "name": "skill-ab",
+  "name": "skill-ab-eval",
   "version": "0.1.0",
   "description": "A/B test an agent skill: run the same tasks with and without it in Claude Code or Codex, score the results, and get honest stats plus a README badge.",
   "type": "module",
   "bin": {
+    "skill-ab-eval": "bin/skill-ab.js",
     "skill-ab": "bin/skill-ab.js"
   },
   "files": [
@@ -20,10 +21,10 @@
   },
   "repository": {
     "type": "git",
-    "url": "git+https://github.com/boscofoulsham/skill-ab.git"
+    "url": "git+https://github.com/boscofoulsham/skill-ab-eval.git"
   },
-  "homepage": "https://github.com/boscofoulsham/skill-ab#readme",
-  "bugs": "https://github.com/boscofoulsham/skill-ab/issues",
+  "homepage": "https://github.com/boscofoulsham/skill-ab-eval#readme",
+  "bugs": "https://github.com/boscofoulsham/skill-ab-eval/issues",
   "keywords": [
     "agent-skills",
     "skills",

@@ -1,4 +1,4 @@
-// `skill-ab init`: write an example skill-ab.yml and a small fixture.
+// `skill-ab-eval init`: write an example skill-ab.yml and a small fixture.
 import fs from 'node:fs';
 import path from 'node:path';
 
@@ -10,8 +10,8 @@ export const CONFIG_TEMPLATE = `# skill-ab.yml: the tasks used to A/B test a ski
 timeout: 600
 
 # Extra flags passed to the agent CLI on every run, e.g. a model or tool permissions.
-# skill-ab already passes: claude -p ... --output-format json --permission-mode acceptEdits
-#                          codex exec --json --sandbox workspace-write ...
+# skill-ab-eval already passes: claude -p ... --output-format json --permission-mode acceptEdits
+#                               codex exec --json --sandbox workspace-write ...
 agent_args:
   claude: []
   # claude: ["--model", "sonnet", "--allowedTools", "Bash(node *)"]

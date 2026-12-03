@@ -22,8 +22,8 @@ test('badge for a significant win is green with points, tokens and n', () => {
   const b = badge(fakeResults({ passA: 4, passB: 18, n: 20 }));
   assert.equal(b.color, 'brightgreen');
   assert.equal(b.message, '+70 pts pass rate, -20% tokens, n=20/arm');
-  assert.equal(b.url, 'https://img.shields.io/badge/skill--ab-%2B70%20pts%20pass%20rate%2C%20--20%25%20tokens%2C%20n%3D20%2Farm-brightgreen');
-  assert.ok(b.markdown.startsWith('![skill-ab: +70 pts'));
+  assert.equal(b.url, 'https://img.shields.io/badge/skill--ab--eval-%2B70%20pts%20pass%20rate%2C%20--20%25%20tokens%2C%20n%3D20%2Farm-brightgreen');
+  assert.ok(b.markdown.startsWith('![skill-ab-eval: +70 pts'));
 });
 
 test('badge never looks like a win when it is not one', () => {
@@ -40,7 +40,7 @@ test('badge never looks like a win when it is not one', () => {
 
 test('dry-run badge and reports are labelled as dry runs', () => {
   const r = fakeResults({ passA: 4, passB: 18, n: 20, dry: true });
-  assert.equal(badge(r).label, 'skill-ab (dry run)');
+  assert.equal(badge(r).label, 'skill-ab-eval (dry run)');
   assert.match(terminalReport(r), /^DRY RUN/);
   assert.match(markdownReport(r), /\*\*Dry run\.\*\*/);
 });

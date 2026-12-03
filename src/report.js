@@ -56,7 +56,7 @@ export function badge(results) {
   const runsOf = (arm) => (Number.isFinite(arm.runs) ? arm.runs : arm.graded);
   const n = Math.min(runsOf(s.A), runsOf(s.B));
   const errors = (s.A.errors || 0) + (s.B.errors || 0);
-  const label = results.dry_run ? 'skill-ab (dry run)' : 'skill-ab';
+  const label = results.dry_run ? 'skill-ab-eval (dry run)' : 'skill-ab-eval';
   let message;
   let color = 'lightgrey';
   if (results.fixture_changed && results.fixture_changed.length) {
@@ -90,7 +90,7 @@ export function terminalReport(results) {
   const c = s.comparison;
   const lines = [];
   if (results.dry_run) lines.push('DRY RUN: fake agent, simulated numbers. Nothing here says anything about your skill.', '');
-  lines.push(`skill-ab  agent: ${results.agent}  skill: ${results.skill.names.join(', ')} (${results.skill.kind})  tasks: ${results.tasks.length}  runs per task per arm: ${results.n}${results.seed !== undefined ? `  seed: ${results.seed}` : ''}`);
+  lines.push(`skill-ab-eval  agent: ${results.agent}  skill: ${results.skill.names.join(', ')} (${results.skill.kind})  tasks: ${results.tasks.length}  runs per task per arm: ${results.n}${results.seed !== undefined ? `  seed: ${results.seed}` : ''}`);
   lines.push('');
   const W = [26, 30, 30];
   const row = (a, b, d) => lines.push(pad(a, W[0]) + pad(b, W[1]) + d);
@@ -127,7 +127,7 @@ export function markdownReport(results, badgeInfo = badge(results)) {
   const s = results.summary;
   const c = s.comparison;
   const L = [];
-  L.push(`# skill-ab report`);
+  L.push(`# skill-ab-eval report`);
   L.push('');
   if (results.dry_run) L.push('> **Dry run.** These numbers come from a fake agent and say nothing about the skill.', '');
   if (results.fixture_changed && results.fixture_changed.length) {
