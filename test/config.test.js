@@ -61,7 +61,7 @@ for (const [doc, re] of bad) {
 }
 
 test('loadConfig: missing file and YAML errors are readable', () => {
-  assert.throws(() => loadConfig('/nonexistent/skill-ab.yml'), /run `npx skill-ab init`/);
+  assert.throws(() => loadConfig('/nonexistent/skill-ab.yml'), /run `npx skill-ab-eval init`/);
   const d = write(tmp(), { 'skill-ab.yml': 'tasks: [\n' });
   assert.throws(() => loadConfig(path.join(d, 'skill-ab.yml')), /YAML error/);
 });

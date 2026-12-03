@@ -11,7 +11,7 @@ export class ConfigError extends Error {}
 
 export function loadConfig(file) {
   const abs = path.resolve(file);
-  if (!fs.existsSync(abs)) throw new ConfigError(`config not found: ${file} (run \`npx skill-ab init\` to create one)`);
+  if (!fs.existsSync(abs)) throw new ConfigError(`config not found: ${file} (run \`npx skill-ab-eval init\` to create one)`);
   let doc;
   try {
     doc = YAML.parse(fs.readFileSync(abs, 'utf8'));

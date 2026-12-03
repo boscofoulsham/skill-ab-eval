@@ -123,9 +123,13 @@ export function installSkill(skill, workdir, agent) {
       // The fixture already has its own instructions: keep them and add ours
       // after, so arm B = arm A + the file under test.
       const existing = fs.readFileSync(target, 'utf8');
-      const installed = `${existing.replace(/\s*$/, '')}\n\n${body}`;
+      // The fixture file's own trailing whitespace (usually one newline) is
+      // swapped for a blank line before our block, and `tail` keeps it so
+      // taking the block out puts it back exactly.
+      const tail = existing.match(/\s*$/)[0];
+      const installed = `${existing.slice(0, existing.length - tail.length)}\n\n${body}`;
       fs.writeFileSync(target, installed);
-      undo.push({ unappend: target, original: existing, installed, block: `\n\n${body}` });
+      undo.push({ unappend: target, original: existing, installed, block: `\n\n${body}`, tail });
       written.push(`${name} (appended)`);
     } else {
       fs.writeFileSync(target, body);
@@ -176,10 +180,13 @@ export function uninstallSkill(undo) {
       const now = readText(step.unappend);
       if (now === null) continue; // the agent deleted the file; same as it would in arm A
       if (now.startsWith(step.installed)) fs.writeFileSync(step.unappend, step.original + now.slice(step.installed.length));
-      else if (now.includes(step.block)) fs.writeFileSync(step.unappend, now.replace(step.block, ''));
+      else if (now.includes(step.block)) {
+        // A function replacement, so a `$` in the text is never a pattern.
+        fs.writeFileSync(step.unappend, now.replace(step.block, () => step.tail ?? ''));
+      }
       else {
         fs.writeFileSync(step.unappend, step.original);
-        notes.push(`the agent edited the instructions skill-ab added to ${path.basename(step.unappend)}, so the file was reset to the fixture's version before grading (the agent's other edits to it are lost)`);
+        notes.push(`the agent edited the instructions skill-ab-eval added to ${path.basename(step.unappend)}, so the file was reset to the fixture's version before grading (the agent's other edits to it are lost)`);
       }
     } else if (step.uncreate) {
       const now = readText(step.uncreate);
@@ -188,7 +195,7 @@ export function uninstallSkill(undo) {
       else if (now.includes(step.installed)) fs.writeFileSync(step.uncreate, now.replace(step.installed, ''));
       else {
         fs.rmSync(step.uncreate, { force: true });
-        notes.push(`the agent edited the instructions skill-ab added as ${path.basename(step.uncreate)}, so the file was removed before grading (the agent's other edits to it are lost)`);
+        notes.push(`the agent edited the instructions skill-ab-eval added as ${path.basename(step.uncreate)}, so the file was removed before grading (the agent's other edits to it are lost)`);
       }
     } else if (step.restore) fs.writeFileSync(step.restore, step.content);
     else if (step.rmdirIfEmpty) {
