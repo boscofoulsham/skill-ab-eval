@@ -7,6 +7,24 @@ const int = (x) => (Number.isFinite(x) ? Math.round(x).toLocaleString('en-US') :
 const usd = (x) => (Number.isFinite(x) ? `$${x.toFixed(4)}` : 'n/a');
 const secs = (ms) => (Number.isFinite(ms) ? `${(ms / 1000).toFixed(1)}s` : 'n/a');
 
+// "13,510" or, when some runs didn't report tokens, "13,510 (14/20 runs)".
+function tokensCell(arm) {
+  if (!arm.tokensReported) return 'not reported';
+  return `${int(arm.tokensMedian)}${arm.tokensReported < arm.runs ? ` (${arm.tokensReported}/${arm.runs} runs)` : ''}`;
+}
+
+function costCell(arm) {
+  const n = Number.isInteger(arm.costReported) ? arm.costReported : null;
+  return `${usd(arm.costMeanUsd)}${n && n < arm.runs ? ` (${n}/${arm.runs} runs)` : ''}`;
+}
+
+function tokensNote(s) {
+  if (!Number.isFinite(s.tokensChange)) return null;
+  const base = `${signed(s.tokensChange * 100, '%')} median tokens per run with the skill, over every run that reported tokens (errored runs included)`;
+  if (s.tokensComplete) return `${base}. Descriptive only, not tested for significance.`;
+  return `${base}. Not on the badge: tokens were reported for ${s.A.tokensReported}/${s.A.runs} runs in A and ${s.B.tokensReported}/${s.B.runs} in B (timeouts and crashes report none).`;
+}
+
 // Headline pass rate: passes out of ALL runs (an errored run counts as a fail).
 function rateCell(arm, ci) {
   if (!arm.runs) return 'no runs';
@@ -47,7 +65,9 @@ export function badge(results) {
     message = 'no graded runs';
   } else {
     const parts = [`${signed(c.diff.diff * 100)} pts pass rate`];
-    if (Number.isFinite(s.tokensChange)) parts.push(`${signed(s.tokensChange * 100, '%')} tokens`);
+    // Tokens go on the badge only when every run in both arms reported them
+    // (see summarize): otherwise the two medians cover different runs.
+    if (Number.isFinite(s.tokensChange) && s.tokensComplete) parts.push(`${signed(s.tokensChange * 100, '%')} tokens`);
     parts.push(`n=${n}/arm`);
     if (errors) parts.push(`${errors} errored`);
     message = parts.join(', ');
@@ -79,15 +99,16 @@ export function terminalReport(results) {
   const errs = s.A.errors + s.B.errors;
   if (errs && c.graded) row('  errors left out', gradedCell(s.A, c.graded.a), gradedCell(s.B, c.graded.b));
   row('errored (= fail above)', s.A.errors, s.B.errors);
-  row('median tokens', s.A.tokensReported ? int(s.A.tokensMedian) : 'not reported', s.B.tokensReported ? int(s.B.tokensMedian) : 'not reported');
-  row('mean cost', usd(s.A.costMeanUsd), usd(s.B.costMeanUsd));
+  row('median tokens', tokensCell(s.A), tokensCell(s.B));
+  row('mean cost', costCell(s.A), costCell(s.B));
   row('median wall time', secs(s.A.wallMedianMs), secs(s.B.wallMedianMs));
   lines.push('');
   row('per task (pass/runs)', 'A', 'B');
   for (const t of s.perTask) row(`  ${t.task}`, `${t.A.passes}/${t.A.runs}${t.A.errors ? ` (${t.A.errors} err)` : ''}`, `${t.B.passes}/${t.B.runs}${t.B.errors ? ` (${t.B.errors} err)` : ''}`);
   lines.push('');
   lines.push(`Verdict: ${c.message}`);
-  if (Number.isFinite(s.tokensChange)) lines.push(`Tokens: ${signed(s.tokensChange * 100, '%')} median per run with the skill (descriptive only, not tested for significance).`);
+  const tn = tokensNote(s);
+  if (tn) lines.push(`Tokens: ${tn}`);
   if (c.plan && !['better', 'worse', 'no-data', 'few-batches'].includes(c.verdict)) {
     lines.push(`Planning: to reliably detect ${pct(c.plan.from)} -> ${pct(c.plan.to)} you'd need about ${c.plan.perArm} runs per arm.`);
   }
@@ -127,12 +148,14 @@ export function markdownReport(results, badgeInfo = badge(results)) {
   if (s.A.errors + s.B.errors && c.graded) L.push(`| Pass rate, errors left out | ${gradedCell(s.A, c.graded.a)} | ${gradedCell(s.B, c.graded.b)} |`);
   L.push(`| Errored runs | ${s.A.errors} | ${s.B.errors} |`);
   L.push(`| Timed out | ${s.A.timeouts} | ${s.B.timeouts} |`);
-  L.push(`| Median tokens per run | ${s.A.tokensReported ? int(s.A.tokensMedian) : 'not reported'} | ${s.B.tokensReported ? int(s.B.tokensMedian) : 'not reported'} |`);
-  L.push(`| Mean cost per run | ${usd(s.A.costMeanUsd)} | ${usd(s.B.costMeanUsd)} |`);
+  L.push(`| Median tokens per run (all runs that reported them) | ${tokensCell(s.A)} | ${tokensCell(s.B)} |`);
+  L.push(`| Mean cost per run (all runs that reported it) | ${costCell(s.A)} | ${costCell(s.B)} |`);
+  L.push(`| Total cost | ${usd(s.A.costTotalUsd)} | ${usd(s.B.costTotalUsd)} |`);
   L.push(`| Median wall time | ${secs(s.A.wallMedianMs)} | ${secs(s.B.wallMedianMs)} |`);
   L.push('');
+  const tn = tokensNote(s);
   L.push(`Difference in pass rate (B - A): ${signed(c.diff.diff * 100)} points, 95% CI ${signed(c.diff.low * 100)} to ${signed(c.diff.high * 100)} (Newcombe). Fisher exact test ${pText(c.p)}.`);
-  if (Number.isFinite(s.tokensChange)) L.push(`Token change: ${signed(s.tokensChange * 100, '%')} (median per run; descriptive, not tested).`);
+  if (tn) L.push(`Token change: ${tn}`);
   if (c.plan && !['better', 'worse', 'no-data', 'few-batches'].includes(c.verdict)) {
     L.push(`To reliably detect ${pct(c.plan.from)} -> ${pct(c.plan.to)} (80% power, alpha 0.05) you'd need about ${c.plan.perArm} runs per arm.`);
   }

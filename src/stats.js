@@ -211,5 +211,9 @@ function compareWithErrorsOnly(A, B) {
 export function formatP(p) {
   if (!Number.isFinite(p)) return 'n/a';
   if (p < 0.001) return '<0.001';
+  // Near the 0.05 cut-off, three decimals would print a significant p of
+  // 0.04999 as "0.050", which reads as "not significant". Show 4 significant
+  // figures there instead.
+  if (p >= 0.0495 && p < 0.0505) return p.toPrecision(4);
   return p.toFixed(3);
 }

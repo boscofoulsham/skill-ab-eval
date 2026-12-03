@@ -323,10 +323,17 @@ export async function runExperiment(opts) {
   };
 }
 
+// Tokens, cost and wall time are taken over EVERY run that reported them,
+// errored runs included: a skill that burns tokens and then errors ("Prompt
+// is too long") must not look cheaper because its expensive runs dropped out.
+// Claude's error results still carry usage and cost. Timed-out and crashed
+// runs report nothing, so `tokensReported` says how many runs the median
+// covers; the badge leaves tokens out unless every run in both arms reported.
 function armSummary(rs) {
   const graded = rs.filter((r) => r.status !== 'error');
-  const tokens = graded.map((r) => (r.tokens ? r.tokens.total : null)).filter((x) => x !== null);
-  const costs = graded.map((r) => r.costUsd).filter((x) => typeof x === 'number');
+  const tokens = rs.map((r) => (r.tokens && Number.isFinite(r.tokens.total) ? r.tokens.total : null)).filter((x) => x !== null);
+  const costs = rs.map((r) => r.costUsd).filter((x) => typeof x === 'number' && Number.isFinite(x));
+  const walls = rs.map((r) => r.wallMs).filter((x) => typeof x === 'number' && Number.isFinite(x));
   return {
     runs: rs.length,
     errors: rs.length - graded.length,
@@ -337,7 +344,8 @@ function armSummary(rs) {
     tokensReported: tokens.length,
     costMeanUsd: mean(costs),
     costTotalUsd: costs.length ? costs.reduce((s, x) => s + x, 0) : null,
-    wallMedianMs: median(graded.map((r) => r.wallMs)),
+    costReported: costs.length,
+    wallMedianMs: median(walls),
   };
 }
 
@@ -355,10 +363,14 @@ export function summarize(runs, taskIds) {
   const pairs = batchPairs(runs);
   const comparison = compareWithErrors(A, B, { batchPairs: pairs });
   const tokensChange = A.tokensMedian && B.tokensMedian ? (B.tokensMedian - A.tokensMedian) / A.tokensMedian : null;
+  // Only a change measured on every run of both arms goes on the badge. With
+  // gaps (timeouts, crashes, a CLI that doesn't report usage) the medians
+  // cover different runs in each arm and can mislead.
+  const tokensComplete = A.runs > 0 && B.runs > 0 && A.tokensReported === A.runs && B.tokensReported === B.runs;
   const perTask = taskIds.map((id) => {
     const a = armSummary(runs.filter((r) => r.task === id && r.arm === 'A'));
     const b = armSummary(runs.filter((r) => r.task === id && r.arm === 'B'));
     return { task: id, A: a, B: b };
   });
-  return { A, B, batchPairs: pairs, comparison, tokensChange, perTask };
+  return { A, B, batchPairs: pairs, comparison, tokensChange, tokensComplete, perTask };
 }

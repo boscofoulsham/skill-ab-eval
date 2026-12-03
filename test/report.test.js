@@ -108,3 +108,30 @@ test('no planning hint when nothing was graded', () => {
   assert.doesNotMatch(markdownReport(r), /To reliably detect/);
   assert.equal(badge(r).message, 'no graded runs');
 });
+
+test('tokens, cost and wall time cover errored runs too; the badge shows tokens only when every run reported them', () => {
+  const run = (arm, status, total, extra = {}) => ({ task: 't1', arm, rep: 1, status, tokens: total === null ? null : { total }, costUsd: total === null ? null : total / 1e6, wallMs: 1000, timedOut: false, ...extra });
+  const runs = [];
+  for (let i = 0; i < 20; i++) runs.push(run('A', i < 2 ? 'pass' : 'fail', 10_000));
+  // B: 10 cheap passes, 10 errors that burned 500k tokens each.
+  for (let i = 0; i < 10; i++) runs.push(run('B', 'pass', 1_000));
+  for (let i = 0; i < 10; i++) runs.push(run('B', 'error', 500_000, { error: 'Prompt is too long' }));
+  const s = summarize(runs, ['t1']);
+  assert.equal(s.B.tokensMedian, 250_500);
+  assert.equal(s.B.tokensReported, 20);
+  assert.ok(Math.abs(s.B.costTotalUsd - 5.01) < 1e-9);
+  assert.equal(s.tokensComplete, true);
+  const res = { dry_run: false, agent: 'claude', skill: { names: ['x'], kind: 'skill' }, n: 20, seed: 1, tasks: [{ id: 't1' }], warnings: [], runs, summary: s };
+  assert.match(badge(res).message, /\+2405% tokens/);
+
+  // A timeout in arm B reports no tokens: the change stays in the report, off the badge.
+  runs[runs.length - 1] = run('B', 'fail', null, { timedOut: true, wallMs: 600_000 });
+  const s2 = summarize(runs, ['t1']);
+  assert.equal(s2.tokensComplete, false);
+  assert.equal(s2.B.tokensReported, 19);
+  const res2 = { ...res, summary: s2 };
+  assert.doesNotMatch(badge(res2).message, /tokens/);
+  assert.match(terminalReport(res2), /19\/20 runs/);
+  assert.match(terminalReport(res2), /Not on the badge: tokens were reported for 20\/20 runs in A and 19\/20 in B/);
+  assert.match(markdownReport(res2), /Total cost/);
+});
