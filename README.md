@@ -37,7 +37,7 @@ That output is from `--dry-run`, which uses a built-in fake agent. The numbers a
 
 ## Quickstart
 
-Needs Node 18.17+. For real runs you also need [Claude Code](https://code.claude.com/docs/en/headless) or [Codex CLI](https://learn.chatgpt.com/docs/non-interactive-mode) installed and logged in.
+Needs Node 22+. For real runs you also need [Claude Code](https://code.claude.com/docs/en/headless) or [Codex CLI](https://learn.chatgpt.com/docs/non-interactive-mode) installed and logged in.
 
 ```sh
 mkdir skill-test && cd skill-test
