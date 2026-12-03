@@ -49,3 +49,52 @@ test('fingerprint changes on edit, add, delete and chmod', () => {
   fs.chmodSync(path.join(d, 'a.txt'), 0o600);
   assert.notEqual(fingerprint(d), f1);
 });
+
+import { spawnSync } from 'node:child_process';
+import { outsideGitPointers, GitCopyError } from '../src/fixture.js';
+
+function git(cwd, ...args) {
+  const r = spawnSync('git', ['-c', 'user.email=t@x', '-c', 'user.name=t', '-c', 'protocol.file.allow=always', ...args], { cwd, encoding: 'utf8' });
+  if (r.status !== 0) throw new Error(`git ${args.join(' ')}: ${r.stderr}`);
+  return r.stdout.trim();
+}
+
+test('a submodule checkout as the fixture: the copy is a standalone repo; commits there never reach the original', () => {
+  const d = tmp();
+  const sub = path.join(d, 'sub');
+  fs.mkdirSync(sub);
+  git(sub, 'init', '-q', '-b', 'main');
+  write(sub, { 's.txt': 's\n' });
+  git(sub, 'add', '-A');
+  git(sub, 'commit', '-q', '-m', 's');
+  const sup = path.join(d, 'sup');
+  fs.mkdirSync(sup);
+  git(sup, 'init', '-q', '-b', 'main');
+  git(sup, 'submodule', 'add', '-q', '../sub', 'mod');
+  git(sup, 'commit', '-q', '-m', 'add');
+  const mod = path.join(sup, 'mod');
+  assert.equal(outsideGitPointers(mod).length, 1);
+  // The superproject itself holds its submodule's repo: nothing points outside.
+  assert.equal(outsideGitPointers(sup).length, 0);
+  const before = git(mod, 'rev-parse', 'HEAD');
+  const dest = path.join(tmp(), 'work');
+  const res = copyFixture(mod, dest);
+  assert.deepEqual(res.gitDetached, ['.git']);
+  assert.ok(fs.statSync(path.join(dest, '.git')).isDirectory());
+  assert.equal(git(dest, 'status', '--porcelain'), '');
+  write(dest, { 'new.txt': 'n' });
+  git(dest, 'add', '-A');
+  git(dest, 'commit', '-q', '-m', 'from a run');
+  assert.equal(git(mod, 'rev-parse', 'HEAD'), before);
+  // A copy of the superproject keeps its relative pointer, now into the copy.
+  const supCopy = path.join(tmp(), 'work');
+  copyFixture(sup, supCopy);
+  assert.equal(fs.readFileSync(path.join(supCopy, 'mod/.git'), 'utf8').trim(), 'gitdir: ../.git/modules/mod');
+});
+
+test('a worktree pointer whose repo is gone fails with a clear message, not a half copy', () => {
+  const src = write(tmp(), { 'a.txt': 'x', '.git': 'gitdir: /nonexistent/repo/.git/worktrees/x\n' });
+  const dest = path.join(tmp(), 'work');
+  assert.throws(() => copyFixture(src, dest), (e) => e instanceof GitCopyError && /git worktree or submodule/.test(e.message) && /plain clone/.test(e.message));
+  assert.equal(fs.existsSync(path.join(dest, '.git')), false);
+});

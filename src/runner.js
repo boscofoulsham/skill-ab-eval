@@ -11,7 +11,7 @@ import fs from 'node:fs';
 import path from 'node:path';
 import { fileURLToPath } from 'node:url';
 import { AGENTS } from './agents.js';
-import { copyFixture, fingerprint, makeTempRoot, removeDir, keepTempDir } from './fixture.js';
+import { copyFixture, fingerprint, makeTempRoot, removeDir, keepTempDir, outsideGitPointers, detachGitCopy, GitCopyError } from './fixture.js';
 import { installSkill, uninstallSkill, preflightContamination, findNearCopies } from './skill.js';
 import { runGrader } from './graders.js';
 import { runProcess } from './proc.js';
@@ -113,6 +113,21 @@ export function preflight({ config, skill, agent, dryRun, agentBin, env = proces
     const label = path.relative(process.cwd(), fixture) || fixture;
     for (const p of preflightContamination(skill, fixture, home)) problems.push(`${label}: ${p}`);
     for (const w of findNearCopies(skill, fixture)) warnings.push(`${label}: ${w}`);
+    // A git worktree or submodule as the fixture: each copy gets a standalone
+    // repo (see detachGitCopy). Try it once now, so a failure (no git, an odd
+    // repo) stops here instead of erroring every run.
+    for (const g of outsideGitPointers(fixture)) {
+      const rel = path.relative(fixture, g.file).split(path.sep).join('/');
+      const scratch = makeTempRoot('skill-ab-gitcheck-');
+      try {
+        detachGitCopy(path.dirname(g.file), path.join(scratch, '.git'));
+      } catch (err) {
+        throw new PreflightError(`${label}: ${err instanceof GitCopyError ? err.message : String(err.message || err)} No agent runs were started.`);
+      } finally {
+        removeDir(scratch);
+      }
+      warnings.push(`${label}: ${rel} points to a repo outside the fixture (${g.gitdir}); it's a git worktree or submodule. Each run gets a standalone copy of that repo, so runs can't move your real branches or see each other's commits.`);
+    }
   }
   if (problems.length) {
     throw new PreflightError(
@@ -212,6 +227,8 @@ export async function runExperiment(opts) {
     try {
       if (task.fixture) {
         const { skipped } = copyFixture(task.fixture, workdir);
+        // (A .git file pointing outside the fixture becomes a standalone repo
+        // in the copy; preflight already said so.)
         if (skipped.length) warnings.add(`${task.id}: skipped symlinks pointing outside the fixture: ${skipped.join(', ')}`);
       } else {
         fs.mkdirSync(workdir);

@@ -216,3 +216,9 @@ test('dry run: a fixture with its own CLAUDE.md is not mistaken for the skill', 
   assert.equal(r.summary.A.passes, 0);
   assert.equal(r.summary.B.passes, 3);
 });
+
+test('a fixture whose .git file points to a repo that cannot be copied is refused before any run', async () => {
+  const { base, config, skill } = setup([FIX_TASK]);
+  fs.writeFileSync(path.join(base, 'fx/.git'), 'gitdir: /nonexistent/repo/.git/worktrees/x\n');
+  await assert.rejects(runExperiment({ config, skill, agent: 'claude', n: 1, dryRun: true }), (e) => /git worktree or submodule/.test(e.message) && /No agent runs were started/.test(e.message));
+});
