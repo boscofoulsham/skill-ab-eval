@@ -122,7 +122,17 @@ test('tokens, cost and wall time cover errored runs too; the badge shows tokens 
   assert.ok(Math.abs(s.B.costTotalUsd - 5.01) < 1e-9);
   assert.equal(s.tokensComplete, true);
   const res = { dry_run: false, agent: 'claude', skill: { names: ['x'], kind: 'skill' }, n: 20, seed: 1, tasks: [{ id: 't1' }], warnings: [], runs, summary: s };
-  assert.match(badge(res).message, /\+2405% tokens/);
+  // Leaving the errored runs out, B is cheaper (-90%): the two readings point
+  // opposite ways, so neither goes on the badge; the report says why.
+  assert.equal(s.tokensAgree, false);
+  assert.ok(Math.abs(s.tokensChangeGraded - -0.9) < 1e-9);
+  assert.doesNotMatch(badge(res).message, /tokens/);
+  assert.match(terminalReport(res), /\+2405% median tokens per run.*Not on the badge: leaving errored runs out, the change is -90%/);
+  // Same direction both ways (the errors cost about what a pass does): on the badge.
+  const agree = runs.map((r) => (r.status === 'error' ? { ...r, tokens: { total: 1_200 } } : r));
+  const s3 = summarize(agree, ['t1']);
+  assert.equal(s3.tokensAgree, true);
+  assert.match(badge({ ...res, runs: agree, summary: s3 }).message, /-89% tokens/);
 
   // A timeout in arm B reports no tokens: the change stays in the report, off the badge.
   runs[runs.length - 1] = run('B', 'fail', null, { timedOut: true, wallMs: 600_000 });

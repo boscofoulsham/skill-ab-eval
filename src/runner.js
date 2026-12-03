@@ -359,7 +359,8 @@ export async function runExperiment(opts) {
 // covers; the badge leaves tokens out unless every run in both arms reported.
 function armSummary(rs) {
   const graded = rs.filter((r) => r.status !== 'error');
-  const tokens = rs.map((r) => (r.tokens && Number.isFinite(r.tokens.total) ? r.tokens.total : null)).filter((x) => x !== null);
+  const tokensOf = (list) => list.map((r) => (r.tokens && Number.isFinite(r.tokens.total) ? r.tokens.total : null)).filter((x) => x !== null);
+  const tokens = tokensOf(rs);
   const costs = rs.map((r) => r.costUsd).filter((x) => typeof x === 'number' && Number.isFinite(x));
   const walls = rs.map((r) => r.wallMs).filter((x) => typeof x === 'number' && Number.isFinite(x));
   return {
@@ -370,6 +371,8 @@ function armSummary(rs) {
     timeouts: rs.filter((r) => r.timedOut).length,
     tokensMedian: median(tokens),
     tokensReported: tokens.length,
+    // Second reading, over runs that finished (not errored): see summarize.
+    tokensMedianGraded: median(tokensOf(graded)),
     costMeanUsd: mean(costs),
     costTotalUsd: costs.length ? costs.reduce((s, x) => s + x, 0) : null,
     costReported: costs.length,
@@ -395,10 +398,18 @@ export function summarize(runs, taskIds) {
   // gaps (timeouts, crashes, a CLI that doesn't report usage) the medians
   // cover different runs in each arm and can mislead.
   const tokensComplete = A.runs > 0 && B.runs > 0 && A.tokensReported === A.runs && B.tokensReported === B.runs;
+  // The same two readings as the pass rate: with errored runs in either arm,
+  // the change over finished runs only must point the same way. Otherwise
+  // the change comes from the errors (runs that died early look cheap, runs
+  // that burned tokens and then failed look expensive), and the badge leaves
+  // tokens out.
+  const errored = A.errors + B.errors > 0;
+  const tokensChangeGraded = A.tokensMedianGraded && B.tokensMedianGraded ? (B.tokensMedianGraded - A.tokensMedianGraded) / A.tokensMedianGraded : null;
+  const tokensAgree = !errored || (Number.isFinite(tokensChange) && Number.isFinite(tokensChangeGraded) && Math.sign(tokensChange) === Math.sign(tokensChangeGraded));
   const perTask = taskIds.map((id) => {
     const a = armSummary(runs.filter((r) => r.task === id && r.arm === 'A'));
     const b = armSummary(runs.filter((r) => r.task === id && r.arm === 'B'));
     return { task: id, A: a, B: b };
   });
-  return { A, B, batchPairs: pairs, comparison, tokensChange, tokensComplete, perTask };
+  return { A, B, batchPairs: pairs, comparison, tokensChange, tokensChangeGraded, tokensComplete, tokensAgree, perTask };
 }

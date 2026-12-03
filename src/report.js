@@ -21,8 +21,12 @@ function costCell(arm) {
 function tokensNote(s) {
   if (!Number.isFinite(s.tokensChange)) return null;
   const base = `${signed(s.tokensChange * 100, '%')} median tokens per run with the skill, over every run that reported tokens (errored runs included)`;
-  if (s.tokensComplete) return `${base}. Descriptive only, not tested for significance.`;
-  return `${base}. Not on the badge: tokens were reported for ${s.A.tokensReported}/${s.A.runs} runs in A and ${s.B.tokensReported}/${s.B.runs} in B (timeouts and crashes report none).`;
+  if (!s.tokensComplete) return `${base}. Not on the badge: tokens were reported for ${s.A.tokensReported}/${s.A.runs} runs in A and ${s.B.tokensReported}/${s.B.runs} in B (timeouts and crashes report none).`;
+  if (s.tokensAgree === false) {
+    const graded = Number.isFinite(s.tokensChangeGraded) ? `${signed(s.tokensChangeGraded * 100, '%')}` : 'not available';
+    return `${base}. Not on the badge: leaving errored runs out, the change is ${graded}, so the direction comes from the errored runs.`;
+  }
+  return `${base}. Descriptive only, not tested for significance.`;
 }
 
 // Headline pass rate: passes out of ALL runs (an errored run counts as a fail).
@@ -66,8 +70,10 @@ export function badge(results) {
   } else {
     const parts = [`${signed(c.diff.diff * 100)} pts pass rate`];
     // Tokens go on the badge only when every run in both arms reported them
-    // (see summarize): otherwise the two medians cover different runs.
-    if (Number.isFinite(s.tokensChange) && s.tokensComplete) parts.push(`${signed(s.tokensChange * 100, '%')} tokens`);
+    // (otherwise the two medians cover different runs), and, with errored
+    // runs, only when leaving them out doesn't change the direction (see
+    // summarize).
+    if (Number.isFinite(s.tokensChange) && s.tokensComplete && s.tokensAgree !== false) parts.push(`${signed(s.tokensChange * 100, '%')} tokens`);
     parts.push(`n=${n}/arm`);
     if (errors) parts.push(`${errors} errored`);
     message = parts.join(', ');

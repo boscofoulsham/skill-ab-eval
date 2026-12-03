@@ -219,7 +219,9 @@ test('[r4-stats-1] a significant result must not print as "p=0.05000" (balanced 
   // Exact p checked with Python fractions and SciPy fisher_exact: 0.04999653278617857 < 1/20.
   const c = compareArms({ passA: 13, nA: 116, passB: 25, nB: 116 });
   assert.equal(c.verdict, 'better');
-  const shown = Number(c.message.match(/p=([0-9.]+)/)[1]);
+  // (Builder fix: the capture used to take the sentence's full stop too, so
+  // "p=0.049997." parsed as NaN and no message ending in a p could pass.)
+  const shown = Number(c.message.match(/p=(\d*\.?\d+)/)[1]);
   assert.ok(shown < 0.05, `significant (green badge) but printed as: ${c.message}`);
 });
 

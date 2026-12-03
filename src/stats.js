@@ -213,7 +213,16 @@ export function formatP(p) {
   if (p < 0.001) return '<0.001';
   // Near the 0.05 cut-off, three decimals would print a significant p of
   // 0.04999 as "0.050", which reads as "not significant". Show 4 significant
-  // figures there instead.
-  if (p >= 0.0495 && p < 0.0505) return p.toPrecision(4);
+  // figures there instead, and for a significant p as many more as it takes
+  // to print below 0.05 (0.0499965 is "0.049997", not "0.05000").
+  if (p >= 0.0495 && p < 0.0505) {
+    if (isSignificant(p)) {
+      for (let digits = 4; digits <= 15; digits++) {
+        const shown = p.toPrecision(digits);
+        if (Number(shown) < ALPHA) return shown;
+      }
+    }
+    return p.toPrecision(4);
+  }
   return p.toFixed(3);
 }
