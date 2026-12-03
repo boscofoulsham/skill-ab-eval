@@ -1,6 +1,7 @@
 import fs from 'node:fs';
 import crypto from 'node:crypto';
 import path from 'node:path';
+import os from 'node:os';
 import { parseArgs } from 'node:util';
 import { loadConfig, ConfigError } from './config.js';
 import { detectSkill, findGlobalCopies } from './skill.js';
@@ -115,7 +116,7 @@ async function cmdRun(argv) {
   }
   const userWarnings = [];
   if (!dryRun) {
-    for (const p of findGlobalCopies(skill, values.agent)) {
+    for (const p of findGlobalCopies(skill, values.agent, os.homedir(), process.env)) {
       const w = `${p} is installed for your user and matches the skill under test, so it may load in arm A too. Move it aside for a clean comparison.`;
       userWarnings.push(w);
       err(`Warning: ${w}`);

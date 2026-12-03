@@ -12,7 +12,7 @@ import path from 'node:path';
 import { fileURLToPath } from 'node:url';
 import { AGENTS } from './agents.js';
 import { copyFixture, fingerprint, makeTempRoot, removeDir, keepTempDir, outsideGitPointers, detachGitCopy, GitCopyError } from './fixture.js';
-import { installSkill, uninstallSkill, preflightContamination, findNearCopies } from './skill.js';
+import { installSkill, uninstallSkill, preflightContamination, findNearCopies, codexInstructionWarnings } from './skill.js';
 import { runGrader } from './graders.js';
 import { runProcess } from './proc.js';
 import { compareWithErrors, median, mean, MIN_BATCH_PAIRS } from './stats.js';
@@ -113,6 +113,7 @@ export function preflight({ config, skill, agent, dryRun, agentBin, env = proces
     const label = path.relative(process.cwd(), fixture) || fixture;
     for (const p of preflightContamination(skill, fixture, home)) problems.push(`${label}: ${p}`);
     for (const w of findNearCopies(skill, fixture)) warnings.push(`${label}: ${w}`);
+    for (const w of codexInstructionWarnings(skill, fixture, agent)) warnings.push(`${label}: ${w}`);
     // A git worktree or submodule as the fixture: each copy gets a standalone
     // repo (see detachGitCopy). Try it once now, so a failure (no git, an odd
     // repo) stops here instead of erroring every run.
@@ -254,7 +255,7 @@ export async function runExperiment(opts) {
         timeoutMs: task.timeout * 1000,
       });
       // Graders must see the same tree in both arms: take the skill back out.
-      if (installed) uninstallSkill(installed.undo);
+      if (installed) for (const note of uninstallSkill(installed.undo)) warnings.add(`${task.id}: ${note}`);
       record.exitCode = r.code;
       record.wallMs = r.wallMs;
       record.timedOut = r.timedOut;

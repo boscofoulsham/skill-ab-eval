@@ -13,8 +13,13 @@
 //     read only when no CLAUDE.md exists. https://code.claude.com/docs/en/memory
 //   Codex repo skills: $CWD/.agents/skills/<skill-name>/SKILL.md
 //     https://learn.chatgpt.com/docs/build-skills
-//   Codex project instructions: AGENTS.md from project root down to cwd
-//     https://learn.chatgpt.com/docs/agent-configuration/agents-md.md
+//   Codex project instructions: AGENTS.md from project root down to cwd;
+//     in each folder AGENTS.override.md wins over AGENTS.md ("at most one file
+//     per directory"), and the combined size is capped by project_doc_max_bytes
+//     (32 KiB). https://learn.chatgpt.com/docs/agent-configuration/agents-md.md
+//   Claude Code legacy commands: .claude/commands/**/*.md are skills too;
+//     Claude can invoke them on its own, and a/b.md is named /a:b.
+//     https://code.claude.com/docs/en/skills
 import fs from 'node:fs';
 import path from 'node:path';
 import os from 'node:os';
@@ -30,6 +35,11 @@ export const INSTRUCTION_FILES = {
   claude: 'CLAUDE.md',
   codex: 'AGENTS.md',
 };
+
+export const CODEX_OVERRIDE = 'AGENTS.override.md';
+// Codex stops adding instruction files past this many bytes (default
+// project_doc_max_bytes, same Codex AGENTS.md page).
+export const CODEX_DOC_MAX_BYTES = 32 * 1024;
 
 // Minimal frontmatter reader: we only need `name`.
 export function readSkillName(skillDir) {
@@ -105,18 +115,21 @@ export function installSkill(skill, workdir, agent) {
     if (agent === 'claude' && fs.existsSync(path.join(workdir, 'AGENTS.md')) && !['CLAUDE.md', 'CLAUDE.local.md', path.join('.claude', 'CLAUDE.md')].some((f) => fs.existsSync(path.join(workdir, f)))) {
       name = 'AGENTS.md';
     }
+    // Codex reads AGENTS.override.md instead of AGENTS.md when both exist.
+    if (agent === 'codex' && fs.existsSync(path.join(workdir, CODEX_OVERRIDE))) name = CODEX_OVERRIDE;
     const target = path.join(workdir, name);
     const body = fs.readFileSync(skill.path, 'utf8');
     if (fs.existsSync(target)) {
       // The fixture already has its own instructions: keep them and add ours
       // after, so arm B = arm A + the file under test.
       const existing = fs.readFileSync(target, 'utf8');
-      fs.writeFileSync(target, `${existing.replace(/\s*$/, '')}\n\n${body}`);
-      undo.push({ restore: target, content: existing });
+      const installed = `${existing.replace(/\s*$/, '')}\n\n${body}`;
+      fs.writeFileSync(target, installed);
+      undo.push({ unappend: target, original: existing, installed, block: `\n\n${body}` });
       written.push(`${name} (appended)`);
     } else {
       fs.writeFileSync(target, body);
-      undo.push({ remove: target });
+      undo.push({ uncreate: target, installed: body });
       written.push(name);
     }
     return { written, skipped, undo };
@@ -150,12 +163,34 @@ export function installSkill(skill, workdir, agent) {
 // Put arm B's working copy back to what arm A had, so graders see the same
 // tree in both arms (a grader that counts files or reads CLAUDE.md would
 // otherwise score B differently for reasons that have nothing to do with the
-// agent). Agent edits to the instruction file itself are lost; that is fine
-// because the file under test is not part of the task's output.
+// agent). For an instructions file, only the block we added is taken out:
+// the agent's own edits to that file stay, as they would in arm A. If the
+// agent edited inside our block, it can't be separated cleanly; the file is
+// then put back as the fixture had it and a note is returned.
+// Returns a list of notes (empty when everything came out cleanly).
 export function uninstallSkill(undo) {
+  const notes = [];
   for (const step of undo) {
     if (step.remove) fs.rmSync(step.remove, { recursive: true, force: true });
-    else if (step.restore) fs.writeFileSync(step.restore, step.content);
+    else if (step.unappend) {
+      const now = readText(step.unappend);
+      if (now === null) continue; // the agent deleted the file; same as it would in arm A
+      if (now.startsWith(step.installed)) fs.writeFileSync(step.unappend, step.original + now.slice(step.installed.length));
+      else if (now.includes(step.block)) fs.writeFileSync(step.unappend, now.replace(step.block, ''));
+      else {
+        fs.writeFileSync(step.unappend, step.original);
+        notes.push(`the agent edited the instructions skill-ab added to ${path.basename(step.unappend)}, so the file was reset to the fixture's version before grading (the agent's other edits to it are lost)`);
+      }
+    } else if (step.uncreate) {
+      const now = readText(step.uncreate);
+      if (now === null) continue;
+      if (now === step.installed) fs.rmSync(step.uncreate, { force: true });
+      else if (now.includes(step.installed)) fs.writeFileSync(step.uncreate, now.replace(step.installed, ''));
+      else {
+        fs.rmSync(step.uncreate, { force: true });
+        notes.push(`the agent edited the instructions skill-ab added as ${path.basename(step.uncreate)}, so the file was removed before grading (the agent's other edits to it are lost)`);
+      }
+    } else if (step.restore) fs.writeFileSync(step.restore, step.content);
     else if (step.rmdirIfEmpty) {
       try {
         if (fs.readdirSync(step.rmdirIfEmpty).length === 0) fs.rmdirSync(step.rmdirIfEmpty);
@@ -164,6 +199,7 @@ export function uninstallSkill(undo) {
       }
     }
   }
+  return notes;
 }
 
 function sha(text) {
@@ -223,28 +259,61 @@ const MIN_BODY_MATCH = 20;
 
 const SKIP_DIRS = new Set(['node_modules', '.git']);
 
-function walkFiles(dir, visit, depth = 0) {
-  if (depth > 12) return;
-  let entries;
+// Calls visit(path, name) for every file under dir, following symlinks to
+// files and folders (.claude/rules "supports symlinks"; a linked folder of
+// rules loads too). With `within` (a fixture root), only links that
+// copyFixture would copy are followed: a relative target inside the root.
+// Folder links are followed once per branch, so a link loop can't run away.
+function walkFiles(dir, visit, { within = null } = {}) {
+  const root = within ? fs.realpathSync(within) : null;
+  const followable = (p) => {
+    try {
+      const real = fs.realpathSync(p);
+      if (!root) return real;
+      if (path.isAbsolute(fs.readlinkSync(p))) return null;
+      return real === root || real.startsWith(root + path.sep) ? real : null;
+    } catch {
+      return null; // dangling
+    }
+  };
+  const walk = (d, depth, ancestors) => {
+    if (depth > 12) return;
+    let entries;
+    try {
+      entries = fs.readdirSync(d, { withFileTypes: true });
+    } catch {
+      return;
+    }
+    for (const e of entries) {
+      const p = path.join(d, e.name);
+      if (e.isDirectory()) {
+        if (!SKIP_DIRS.has(e.name)) enter(p, fs.realpathSync(p), depth, ancestors);
+      } else if (e.isFile()) visit(p, e.name);
+      else if (e.isSymbolicLink()) {
+        const real = followable(p);
+        if (!real) continue;
+        let st;
+        try {
+          st = fs.statSync(real);
+        } catch {
+          continue;
+        }
+        if (st.isFile()) visit(p, e.name);
+        else if (st.isDirectory() && !SKIP_DIRS.has(e.name)) enter(p, real, depth, ancestors);
+      }
+    }
+  };
+  const enter = (p, real, depth, ancestors) => {
+    if (ancestors.has(real)) return;
+    walk(p, depth + 1, new Set([...ancestors, real]));
+  };
+  let real;
   try {
-    entries = fs.readdirSync(dir, { withFileTypes: true });
+    real = fs.realpathSync(dir);
   } catch {
     return;
   }
-  for (const e of entries) {
-    const p = path.join(dir, e.name);
-    if (e.isDirectory()) {
-      if (!SKIP_DIRS.has(e.name)) walkFiles(p, visit, depth + 1);
-    } else if (e.isFile()) visit(p, e.name);
-    else if (e.isSymbolicLink()) {
-      // .claude/rules supports symlinked rule files; follow links to files only.
-      try {
-        if (fs.statSync(p).isFile()) visit(p, e.name);
-      } catch {
-        /* dangling */
-      }
-    }
-  }
+  enter(dir, real, -1, new Set());
 }
 
 function skillFingerprints(skill) {
@@ -264,6 +333,49 @@ function isRulesFile(relParts) {
   if (!/\.md$/i.test(relParts[relParts.length - 1])) return false;
   for (let i = 0; i + 1 < relParts.length - 1; i++) if (relParts[i] === '.claude' && relParts[i + 1] === 'rules') return true;
   return false;
+}
+
+// Claude Code legacy commands: .claude/commands/**/*.md. Returns the command
+// name (a/b.md -> "a:b") or null. https://code.claude.com/docs/en/skills
+export function commandName(relParts) {
+  if (!/\.md$/i.test(relParts[relParts.length - 1])) return null;
+  for (let i = 0; i + 2 < relParts.length; i++) {
+    if (relParts[i] === '.claude' && relParts[i + 1] === 'commands') {
+      return relParts.slice(i + 2).join(':').replace(/\.md$/i, '');
+    }
+  }
+  return null;
+}
+
+// Files that Claude Code (or Codex) loads as skills: every SKILL.md and every
+// legacy command file. Each is { path, rel, label, name, text, body }.
+function skillLikeFiles(root, { within = null } = {}) {
+  const out = [];
+  walkFiles(
+    root,
+    (p, fileName) => {
+      const parts = path.relative(root, p).split(path.sep);
+      let name = null;
+      let kind;
+      if (fileName === 'SKILL.md') {
+        kind = 'skill';
+        try {
+          name = readSkillName(path.dirname(p));
+        } catch {
+          return;
+        }
+      } else {
+        name = commandName(parts);
+        if (name === null) return;
+        kind = 'command';
+      }
+      const text = readText(p);
+      if (text === null) return;
+      out.push({ path: p, rel: parts.join('/'), kind, name, text, body: normalize(skillBody(text)) });
+    },
+    { within },
+  );
+  return out;
 }
 
 // `@path` imports in a CLAUDE.md (also expanded inside AGENTS.md and rules).
@@ -341,26 +453,45 @@ function withImports(seeds, home, labelOf) {
 // depth, .claude/rules/**/*.md, and whatever those import.
 function fixtureInstructionSeeds(root) {
   const seeds = [];
-  walkFiles(root, (p, name) => {
-    const parts = path.relative(root, p).split(path.sep);
-    if (INSTRUCTION_NAMES.has(name)) seeds.push({ path: p, why: null });
-    else if (isRulesFile(parts)) seeds.push({ path: p, why: 'a .claude/rules file' });
-  });
+  walkFiles(
+    root,
+    (p, name) => {
+      const parts = path.relative(root, p).split(path.sep);
+      if (INSTRUCTION_NAMES.has(name)) seeds.push({ path: p, why: null });
+      else if (isRulesFile(parts)) seeds.push({ path: p, why: 'a .claude/rules file' });
+    },
+    { within: root },
+  );
   return seeds;
 }
 
+// The user-level config folders an agent reads. Claude Code: ~/.claude, or
+// CLAUDE_CONFIG_DIR when set ("Override the configuration directory
+// (default: ~/.claude)", https://code.claude.com/docs/en/env-vars). Codex:
+// ~/.codex, or CODEX_HOME (https://learn.chatgpt.com/docs/agent-configuration/agents-md.md).
+// Both the default and the override are checked, to be safe.
+export function userConfigDirs(agent, home, env = {}) {
+  const dirs = [path.join(home, agent === 'claude' ? '.claude' : '.codex')];
+  const override = agent === 'claude' ? env.CLAUDE_CONFIG_DIR : env.CODEX_HOME;
+  if (override && path.resolve(override) !== dirs[0]) dirs.push(path.resolve(override));
+  return dirs;
+}
+
 // The user's own instruction files, which load in BOTH arms.
-function userInstructionSeeds(agent, home) {
-  if (agent !== 'claude') {
-    return [path.join(home, '.codex', 'AGENTS.md'), path.join(home, '.codex', 'AGENTS.override.md')].filter((f) => fs.existsSync(f)).map((f) => ({ path: f, why: null }));
-  }
+function userInstructionSeeds(agent, home, env = {}) {
   const seeds = [];
-  const top = path.join(home, '.claude', 'CLAUDE.md');
-  if (fs.existsSync(top)) seeds.push({ path: top, why: null });
-  // ~/.claude/rules/ applies to every project (same docs page, "User-level rules").
-  walkFiles(path.join(home, '.claude', 'rules'), (p) => {
-    if (/\.md$/i.test(p)) seeds.push({ path: p, why: 'a user rules file' });
-  });
+  for (const dir of userConfigDirs(agent, home, env)) {
+    if (agent !== 'claude') {
+      for (const f of ['AGENTS.md', CODEX_OVERRIDE]) if (fs.existsSync(path.join(dir, f))) seeds.push({ path: path.join(dir, f), why: null });
+      continue;
+    }
+    const top = path.join(dir, 'CLAUDE.md');
+    if (fs.existsSync(top)) seeds.push({ path: top, why: null });
+    // ~/.claude/rules/ applies to every project (same docs page, "User-level rules").
+    walkFiles(path.join(dir, 'rules'), (p) => {
+      if (/\.md$/i.test(p)) seeds.push({ path: p, why: 'a user rules file' });
+    });
+  }
   return seeds;
 }
 
@@ -378,6 +509,9 @@ export function preflightContamination(skill, fixtureDir, home = os.homedir()) {
   const sources = withImports(fixtureInstructionSeeds(root), home, rel);
   const where = (s) => (s.why ? ` (${s.why})` : '');
 
+  const skillLike = skillLikeFiles(root, { within: root });
+  const what = (f) => (f.kind === 'skill' ? 'skill' : `command "/${f.name}"`);
+
   if (skill.kind === 'instructions') {
     const body = normalize(fs.readFileSync(skill.path, 'utf8'));
     if (!body) return problems;
@@ -386,24 +520,21 @@ export function preflightContamination(skill, fixtureDir, home = os.homedir()) {
       if (s.real === self) problems.push(`${s.label} is the instructions file under test${where(s)}`);
       else if (normalize(s.text).includes(body)) problems.push(`${s.label} already contains the instructions under test${where(s)}`);
     }
+    // The instructions pasted into a skill or command, which Claude can load on its own.
+    if (body.length >= MIN_BODY_MATCH) {
+      for (const f of skillLike) if (normalize(f.text).includes(body)) problems.push(`${f.rel} (a ${what(f)}) already contains the instructions under test`);
+    }
     return problems;
   }
   const want = skillFingerprints(skill);
-  walkFiles(root, (p, name) => {
-    if (name !== 'SKILL.md') return;
-    const dir = path.dirname(p);
-    let fileName;
-    try {
-      fileName = readSkillName(dir);
-    } catch {
-      return;
-    }
-    const hash = sha(fs.readFileSync(p, 'utf8'));
+  for (const f of skillLike) {
+    const hash = sha(f.text);
     for (const w of want) {
-      if (fileName === w.name) problems.push(`${rel(p)} is a skill named "${w.name}"`);
-      else if (hash === w.hash) problems.push(`${rel(p)} has the same content as skill "${w.name}"`);
+      if (f.name === w.name) problems.push(`${f.rel} is a ${f.kind} named "${w.name}"${f.kind === 'command' ? ' (Claude Code loads .claude/commands files as skills)' : ''}`);
+      else if (hash === w.hash) problems.push(`${f.rel} has the same content as skill "${w.name}"`);
+      else if (w.body.length >= MIN_BODY_MATCH && f.body.includes(w.body)) problems.push(`${f.rel} (a ${what(f)}) has the same instructions as skill "${w.name}" under another name`);
     }
-  });
+  }
   // The skill's instructions pasted into an always-loaded file: arm A has
   // them too, just not as a skill.
   for (const s of sources) {
@@ -415,6 +546,26 @@ export function preflightContamination(skill, fixtureDir, home = os.homedir()) {
   return problems;
 }
 
+// Warnings for Codex + an instructions file: a fixture AGENTS.override.md
+// (Codex reads it instead of AGENTS.md, so arm B adds to it), and a combined
+// size past Codex's 32 KiB cap (the end of the instructions may be dropped).
+export function codexInstructionWarnings(skill, fixtureDir, agent) {
+  if (agent !== 'codex' || skill.kind !== 'instructions') return [];
+  const warnings = [];
+  const override = path.join(fixtureDir, CODEX_OVERRIDE);
+  const hasOverride = fs.existsSync(override);
+  if (hasOverride) {
+    warnings.push(`the fixture has ${CODEX_OVERRIDE}, which Codex reads instead of AGENTS.md, so arm B adds the instructions to ${CODEX_OVERRIDE}.`);
+  }
+  const target = hasOverride ? override : path.join(fixtureDir, 'AGENTS.md');
+  const existing = fs.existsSync(target) ? fs.statSync(target).size : 0;
+  const total = existing + fs.statSync(skill.path).size + (existing ? 2 : 0);
+  if (total > CODEX_DOC_MAX_BYTES) {
+    warnings.push(`${path.basename(target)} in arm B would be ${total} bytes; Codex stops reading project instructions after ${CODEX_DOC_MAX_BYTES} bytes (project_doc_max_bytes), so part of the instructions may not load.`);
+  }
+  return warnings;
+}
+
 // Warnings (not refusals) for SKILL.md files in the fixture that look like a
 // slightly edited copy of the skill under test under another name. Similarity
 // is a heuristic, so this warns instead of stopping the run.
@@ -423,19 +574,16 @@ export function findNearCopies(skill, fixtureDir) {
   const warnings = [];
   const root = fs.realpathSync(fixtureDir);
   const want = skillFingerprints(skill);
-  walkFiles(root, (p, name) => {
-    if (name !== 'SKILL.md') return;
-    const text = readText(p);
-    if (text === null) return;
+  for (const f of skillLikeFiles(root, { within: root })) {
     for (const w of want) {
-      if (sha(text) === w.hash) continue; // exact copies are refused by preflightContamination
-      const sim = similarity(text, w.text);
+      // Exact copies, same names and same bodies are refused by preflightContamination.
+      if (sha(f.text) === w.hash || f.name === w.name || (w.body.length >= MIN_BODY_MATCH && f.body.includes(w.body))) continue;
+      const sim = similarity(f.text, w.text);
       if (sim >= NEAR_COPY) {
-        const r = path.relative(root, p).split(path.sep).join('/');
-        warnings.push(`${r} looks like a slightly edited copy of skill "${w.name}" (${Math.round(sim * 100)}% similar). If it is, arm A would not be skill-free; remove it from the fixture.`);
+        warnings.push(`${f.rel} looks like a slightly edited copy of skill "${w.name}" (${Math.round(sim * 100)}% similar). If it is, arm A would not be skill-free; remove it from the fixture.`);
       }
     }
-  });
+  }
   return warnings;
 }
 
@@ -443,18 +591,14 @@ export function findNearCopies(skill, fixtureDir) {
 // in BOTH arms, which would make arm A not skill-free. Find copies by name,
 // content, near-identical content, or the text inside the user's own
 // instruction files (CLAUDE.md, rules, their imports), so we can warn.
-export function findGlobalCopies(skill, agent, home = os.homedir()) {
+export function findGlobalCopies(skill, agent, home = os.homedir(), env = {}) {
   const hits = [];
-  const sources = withImports(userInstructionSeeds(agent, home), home, (p) => p);
-  if (skill.kind === 'instructions') {
-    const body = normalize(fs.readFileSync(skill.path, 'utf8'));
-    if (!body) return hits;
-    for (const s of sources) if (normalize(s.text).includes(body)) hits.push(s.path);
-    return hits;
-  }
-  const dirs = agent === 'claude' ? [path.join(home, '.claude', 'skills')] : [path.join(home, '.agents', 'skills'), path.join(home, '.codex', 'skills')];
-  const want = skillFingerprints(skill);
-  for (const d of dirs) {
+  const sources = withImports(userInstructionSeeds(agent, home, env), home, (p) => p);
+  const configDirs = userConfigDirs(agent, home, env);
+  // Skill folders (SKILL.md one level down) and, for Claude, command files.
+  const skillDirs = agent === 'claude' ? configDirs.map((d) => path.join(d, 'skills')) : [path.join(home, '.agents', 'skills'), ...configDirs.map((d) => path.join(d, 'skills'))];
+  const found = [];
+  for (const d of skillDirs) {
     let entries = [];
     try {
       entries = fs.readdirSync(d, { withFileTypes: true });
@@ -471,10 +615,31 @@ export function findGlobalCopies(skill, agent, home = os.homedir()) {
       } catch {
         continue;
       }
-      const text = fs.readFileSync(file, 'utf8');
-      const hash = sha(text);
-      if (want.some((w) => w.name === name || w.name === e.name || w.hash === hash || similarity(text, w.text) >= NEAR_COPY)) hits.push(dir);
+      const text = readText(file);
+      if (text !== null) found.push({ hit: dir, names: [name, e.name], text, body: normalize(skillBody(text)) });
     }
+  }
+  if (agent === 'claude') {
+    for (const d of configDirs) {
+      const cmdRoot = path.join(d, 'commands');
+      walkFiles(cmdRoot, (p) => {
+        const name = commandName(['.claude', 'commands', ...path.relative(cmdRoot, p).split(path.sep)]);
+        const text = name === null ? null : readText(p);
+        if (text !== null) found.push({ hit: p, names: [name], text, body: normalize(skillBody(text)) });
+      });
+    }
+  }
+  if (skill.kind === 'instructions') {
+    const body = normalize(fs.readFileSync(skill.path, 'utf8'));
+    if (!body) return hits;
+    for (const s of sources) if (normalize(s.text).includes(body)) hits.push(s.path);
+    if (body.length >= MIN_BODY_MATCH) for (const f of found) if (normalize(f.text).includes(body)) hits.push(f.hit);
+    return hits;
+  }
+  const want = skillFingerprints(skill);
+  for (const f of found) {
+    const hash = sha(f.text);
+    if (want.some((w) => f.names.includes(w.name) || w.hash === hash || (w.body.length >= MIN_BODY_MATCH && f.body.includes(w.body)) || similarity(f.text, w.text) >= NEAR_COPY)) hits.push(f.hit);
   }
   for (const s of sources) {
     const text = normalize(s.text);
