@@ -4,6 +4,8 @@ Does this agent skill actually help? Run the same tasks with and without it in C
 
 Agent skills (`SKILL.md` folders) and instruction files (`CLAUDE.md`, `AGENTS.md`) are easy to publish and hard to check. Over 360 GitHub repos tagged `agent-skills` have 1,000+ stars ([GitHub search](https://github.com/search?q=topic%3Aagent-skills+stars%3A%3E%3D1000&type=repositories), 1 Dec 2026), and most give you no way to see whether the skill changes anything. "How do I eval this?" keeps coming up: in [Ask HN: How are people doing AI evals these days?](https://news.ycombinator.com/item?id=47319587) people describe outputs that are "hard to measure", and in the thread on [exploiting agent benchmarks](https://news.ycombinator.com/item?id=47733217) the advice is to have "your own benchmark for your own application". skill-ab-eval is a small version of that for one question: with or without this skill?
 
+**Want to try it?** Follow the [Quick start](#quick-start-about-5-minutes). It takes about 5 minutes and the first run costs nothing.
+
 <!-- demo.gif: record with vhs demo.tape -->
 
 ```text
@@ -35,24 +37,85 @@ Wrote:  skill-ab-results/20261203-103829/{results.json,report.md,badge.md}
 
 That output is from `--dry-run`, which uses a built-in fake agent. The numbers are simulated: the fake agent is set to pass more often with the skill. The seed is random each time and printed, so `--seed 63649505` gives this exact run again; other seeds give other numbers, and some of them land on "No clear difference" with a grey badge. A real run looks the same with real numbers.
 
-## Quickstart
+## Quick start (about 5 minutes)
 
-Needs Node 22+. For real runs you also need [Claude Code](https://code.claude.com/docs/en/headless) or [Codex CLI](https://learn.chatgpt.com/docs/non-interactive-mode) installed and logged in.
+You need: Node 22 or newer, and a terminal. The first run costs nothing. For a real run you also need [Claude Code](https://code.claude.com/docs/en/headless) installed and logged in (or `ANTHROPIC_API_KEY` set, with a key from [console.anthropic.com](https://console.anthropic.com)). [Codex CLI](https://learn.chatgpt.com/docs/non-interactive-mode) works too.
+
+### 1. Check Node
+
+```sh
+node -v
+```
+
+It should print `v22` or higher.
+
+### 2. Make a test folder and write the example tasks
 
 ```sh
 mkdir skill-test && cd skill-test
-npx skill-ab-eval init                  # writes skill-ab.yml + a small example fixture
-
-# any skill folder with a SKILL.md works; here's a toy one
-mkdir my-skill && printf -- '---\nname: careful-coder\ndescription: Read the tests first.\n---\nRead the tests before changing code.\n' > my-skill/SKILL.md
-
-npx skill-ab-eval run --skill ./my-skill --dry-run          # no tokens spent
-npx skill-ab-eval run --skill ./my-skill --agent claude --n 5   # real runs, costs tokens
+npx skill-ab-eval init
 ```
 
-Installed globally (`npm i -g skill-ab-eval`), the command is also available as `skill-ab`.
+This writes `skill-ab.yml` (three small tasks) and a tiny example project in `skill-ab-fixtures/calc`.
 
-`--skill` takes a skill folder (has `SKILL.md`), a folder of skill folders, or a `CLAUDE.md` / `AGENTS.md` file. Then edit `skill-ab.yml` so the tasks are ones your skill is meant to help with.
+### 3. Make a toy skill to test
+
+Any folder with a `SKILL.md` works. Here is a small one:
+
+```sh
+mkdir my-skill && printf -- '---\nname: careful-coder\ndescription: Read the tests first.\n---\nRead the tests before changing code.\n' > my-skill/SKILL.md
+```
+
+### 4. Try it with no cost
+
+```sh
+npx skill-ab-eval run --skill ./my-skill --dry-run --n 5
+```
+
+`--dry-run` uses a built-in fake agent. No tokens are spent and the numbers are simulated, so they say nothing about your skill. You should see a line per run, then a table with pass rates, a verdict and a badge. The results are written to `skill-ab-results/<timestamp>/` as `results.json`, `report.md` and `badge.md`.
+
+### 5. Log in to your agent (real runs only)
+
+Check that Claude Code is installed and logged in:
+
+```sh
+claude auth status
+```
+
+If it is not, run `claude auth login`. Or use an API key instead:
+
+```sh
+export ANTHROPIC_API_KEY=YOUR-API-KEY
+```
+
+### 6. Run it for real
+
+Start small. One task, one run per arm, so two agent sessions:
+
+```sh
+npx skill-ab-eval run --skill ./my-skill --agent claude --tasks answer --n 1
+```
+
+You get the same table as the dry run, without the DRY RUN lines, using real numbers. With `--n 1` the result is far too small to mean anything. It only checks that everything is wired up. When you are happy, run the full set (3 tasks x 5 runs x 2 arms = 30 sessions, and this costs tokens):
+
+```sh
+npx skill-ab-eval run --skill ./my-skill --agent claude --n 5
+```
+
+Then edit `skill-ab.yml` so the tasks are ones your skill is meant to help with. `--skill` also takes a folder of skill folders, or a `CLAUDE.md` / `AGENTS.md` file. Installed globally (`npm i -g skill-ab-eval`), the command is also available as `skill-ab`.
+
+### If something goes wrong
+
+| What you see | Fix |
+| --- | --- |
+| `config not found: skill-ab.yml` | Run `npx skill-ab-eval init` in the folder you are in, or pass `--config <file>`. |
+| `--skill path not found` | Check the path. It should be a folder with a `SKILL.md`, or a `CLAUDE.md` / `AGENTS.md` file. |
+| `--skill <path> is required` | Add `--skill ./my-skill` to the command. |
+| `` `claude` is not logged in `` | Run `claude auth login`, or set `ANTHROPIC_API_KEY`. No runs were started, so nothing was spent. |
+| `` `claude` is not on your PATH `` | Install Claude Code, pass `--agent-bin <path>`, or use `--agent codex`. |
+| Node errors, or `npx` fails on syntax | Check `node -v`. It must be 22 or newer. |
+| `already has files in it; pass --force` | Pick a new `--out` folder, or add `--force`. |
+| `Not overwriting existing file(s)` from `init` | The files are already there. Use `npx skill-ab-eval init --force` to replace them. |
 
 ## How it works
 
